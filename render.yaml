@@ -10,11 +10,11 @@ services:
       name: council-memory
       mountPath: /var/data
       sizeGB: 1
+    # Set OPENROUTER_API_KEY (and optional TOKEN_SYMBOL, TOKEN_CA, TOKEN_BUY_URL, X_URL)
+    # in the Render dashboard. Without the key the site runs a labelled demo feed.
     envVars:
       - key: DATA_DIR
         value: /var/data
-      - key: OPENROUTER_API_KEY
-        sync: false
       - key: DAILY_USD_CAP
         value: "10"
       - key: DAILY_TURN_CAP
@@ -25,11 +25,3 @@ services:
         value: exa
       - key: GITHUB_URL
         value: https://github.com/Sticksimsai/singularity
-      - key: TOKEN_SYMBOL
-        sync: false
-      - key: TOKEN_CA
-        sync: false
-      - key: TOKEN_BUY_URL
-        sync: false
-      - key: X_URL
-        sync: false
