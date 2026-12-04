@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: singularity
+    runtime: node
+    plan: starter # must be always-on: free instances sleep and the council would stop talking
+    buildCommand: echo "no build step"
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    disk:
+      name: council-memory
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: MODEL
+        value: claude-sonnet-5-5
+      - key: DAILY_TURN_CAP
+        value: "500"
+      - key: DAILY_SEARCH_CAP
+        value: "200"
+      - key: TOKEN_SYMBOL
+        sync: false
+      - key: TOKEN_CA
+        sync: false
+      - key: TOKEN_BUY_URL
+        sync: false
+      - key: X_URL
+        sync: false

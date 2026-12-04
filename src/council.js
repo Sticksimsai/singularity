@@ -1,0 +1,312 @@
+// The council engine: runs forever, one route at a time, one agent turn at a time.
+import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
+import { AGENTS, SEQUENCE, COUNCIL_RULES } from './agents.js';
+import * as store from './store.js';
+import { streamTurn, hasKey } from './llm.js';
+import { streamMock } from './mock.js';
+
+const env = (k, d) => (process.env[k] != null && process.env[k] !== '' ? process.env[k] : d);
+const MODEL = env('MODEL', 'claude-sonnet-5-5');
+const SCOUT_MODEL = env('SCOUT_MODEL', MODEL);
+const JUDGE_MODEL = env('JUDGE_MODEL', MODEL);
+const TURN_GAP_MS = Number(env('TURN_GAP_MS', 12000));
+const ROUTE_GAP_MS = Number(env('ROUTE_GAP_MS', 45000));
+const DAILY_TURN_CAP = Number(env('DAILY_TURN_CAP', 500));
+const DAILY_SEARCH_CAP = Number(env('DAILY_SEARCH_CAP', 200));
+const PRICE_IN = Number(env('PRICE_IN_PER_M', 3)); // USD per million input tokens
+const PRICE_OUT = Number(env('PRICE_OUT_PER_M', 15)); // USD per million output tokens
+const PRICE_SEARCH = Number(env('PRICE_PER_SEARCH', 0.01));
+const MAX_ROUTES = 80;
+
+export const MOCK = env('MOCK', '') === '1' || !hasKey();
+
+class Council extends EventEmitter {
+  constructor() {
+    super();
+    this.setMaxListeners(0);
+    this.phase = 'starting'; // starting | live | interlude | resting | error
+    this.live = null; // { routeId, agent, msgId, text, searches, sources, startedAt }
+    this.routeId = null;
+    this.abort = new AbortController();
+  }
+
+  get state() {
+    return store.get();
+  }
+
+  stats() {
+    const s = this.state.stats;
+    const cost = (s.inputTokens / 1e6) * PRICE_IN + (s.outputTokens / 1e6) * PRICE_OUT + s.searches * PRICE_SEARCH;
+    return {
+      turns: s.turns,
+      searches: s.searches,
+      tokens: s.inputTokens + s.outputTokens,
+      computeUsd: MOCK ? 0 : Math.round(cost * 100) / 100,
+      turnsToday: s.turnsToday,
+      dailyTurnCap: DAILY_TURN_CAP,
+      cycle: this.state.cycle,
+      routesJudged: this.state.routes.filter((r) => r.verdict).length,
+      routesTotal: this.state.routes.length,
+    };
+  }
+
+  snapshot() {
+    return {
+      mode: MOCK ? 'demo' : 'live',
+      phase: this.phase,
+      routeId: this.routeId,
+      live: this.live,
+      routes: this.state.routes.map(publicRoute),
+      messages: this.state.messages.slice(-80),
+      stats: this.stats(),
+    };
+  }
+
+  broadcast(type, data) {
+    this.emit('event', { type, data });
+  }
+
+  setPhase(p, extra = {}) {
+    this.phase = p;
+    this.broadcast('phase', { phase: p, routeId: this.routeId, ...extra });
+  }
+
+  rollDay() {
+    const s = this.state.stats;
+    if (s.day !== store.today()) {
+      s.day = store.today();
+      s.turnsToday = 0;
+      s.searchesToday = 0;
+      store.markDirty();
+    }
+  }
+
+  nextRoute() {
+    const queued = this.state.routes.filter((r) => r.status === 'queued').sort((a, b) => a.order - b.order);
+    if (queued.length) return queued[0];
+    // Everything judged: start a new cycle and re-examine every route for what has changed.
+    this.state.cycle += 1;
+    for (const r of this.state.routes) r.status = 'queued';
+    store.markDirty();
+    this.broadcast('cycle', { cycle: this.state.cycle });
+    return this.nextRoute();
+  }
+
+  async start() {
+    console.log(`[council] starting in ${MOCK ? 'DEMO' : 'LIVE'} mode, model=${MODEL}`);
+    for (;;) {
+      try {
+        this.rollDay();
+        if (!MOCK && (this.state.stats.turnsToday >= DAILY_TURN_CAP)) {
+          this.routeId = null;
+          this.setPhase('resting');
+          await sleep(60000);
+          continue;
+        }
+        const route = this.nextRoute();
+        await this.runRoute(route);
+        this.setPhase('interlude');
+        await sleep(MOCK ? 8000 : ROUTE_GAP_MS);
+      } catch (e) {
+        console.error('[council] loop error:', e.message);
+        this.setPhase('error', { message: 'Signal lost. The council will reconvene shortly.' });
+        await sleep(e.status === 429 ? 120000 : 60000);
+      }
+    }
+  }
+
+  async runRoute(route) {
+    this.routeId = route.id;
+    route.status = 'live';
+    store.markDirty();
+    this.broadcast('route', publicRoute(route));
+    this.setPhase('live');
+
+    const transcript = [];
+    const seen = {};
+    for (const agentId of SEQUENCE) {
+      const nth = seen[agentId] || 0;
+      seen[agentId] = nth + 1;
+      let msg;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          msg = await this.turn(agentId, route, transcript, nth);
+          break;
+        } catch (e) {
+          this.live = null;
+          console.error(`[council] ${agentId} turn failed (attempt ${attempt + 1}):`, e.message);
+          if (attempt >= 2 || e.status === 401 || e.status === 403) {
+            route.status = route.verdict ? 'judged' : 'queued';
+            throw e;
+          }
+          this.setPhase('error', { message: 'Signal lost. Retrying.' });
+          await sleep(30000 * (attempt + 1));
+          this.setPhase('live');
+        }
+      }
+      transcript.push(msg);
+      if (agentId !== 'ARBITER') await sleep(MOCK ? 2500 : TURN_GAP_MS);
+    }
+
+    route.sessions += 1;
+    route.status = 'judged';
+    route.lastCycle = this.state.cycle;
+    store.markDirty();
+    this.broadcast('route', publicRoute(route));
+  }
+
+  buildPrompt(agent, route, transcript) {
+    const lines = [];
+    lines.push(`ROUTE: ${route.title} (${route.family})`);
+    lines.push(`BRIEF: ${route.brief}`);
+    if (route.verdict && route.lastCycle) {
+      lines.push(
+        `PREVIOUS VERDICT (cycle ${route.lastCycle}): ${route.verdict.headline}. Directives: ${(route.verdict.directives || []).join('; ')}. This is a re-examination: focus on what has changed since.`
+      );
+    }
+    lines.push(`COUNCIL CYCLE: ${this.state.cycle}. TODAY: ${new Date().toISOString().slice(0, 10)}.`);
+    if (transcript.length) {
+      lines.push('');
+      lines.push('DEBATE SO FAR ON THIS ROUTE:');
+      for (const m of transcript) lines.push(`${m.agent}: ${m.text}`);
+    }
+    lines.push('');
+    lines.push(`YOUR TURN — ${agent.id} (${agent.role}). ${agent.task}`);
+    return lines.join('\n');
+  }
+
+  async turn(agentId, route, transcript, nth) {
+    const agent = AGENTS[agentId];
+    const id = crypto.randomUUID();
+    const useWeb = agent.usesWeb && this.state.stats.searchesToday < DAILY_SEARCH_CAP;
+    this.live = { id, agent: agentId, routeId: route.id, text: '', searches: [], sources: [], startedAt: Date.now() };
+    this.broadcast('msg_start', { id, agent: agentId, routeId: route.id, cycle: this.state.cycle });
+
+    const handlers = {
+      onText: (t) => {
+        this.live.text += t;
+        this.broadcast('delta', { id, text: t });
+      },
+      onSearch: (q) => {
+        this.live.searches.push(q);
+        this.broadcast('search', { id, query: q });
+      },
+      onSource: (s) => {
+        this.live.sources.push(s);
+        this.broadcast('source', { id, ...s });
+      },
+    };
+
+    let result;
+    if (MOCK) {
+      result = await streamMock({ agentId, route, nth, handlers });
+    } else {
+      const model = agentId === 'ECHO' ? SCOUT_MODEL : agentId === 'ARBITER' ? JUDGE_MODEL : MODEL;
+      result = await streamTurn({
+        model,
+        system: `${COUNCIL_RULES}\n\n${agent.persona}`,
+        messages: [{ role: 'user', content: this.buildPrompt(agent, route, transcript) }],
+        maxTokens: agent.maxTokens,
+        web: useWeb,
+        handlers,
+      });
+    }
+
+    let text = result.text;
+    let verdict = null;
+    if (agentId === 'ARBITER') {
+      ({ text, verdict } = extractVerdict(text));
+      if (verdict) this.applyVerdict(route, verdict);
+    }
+
+    const msg = {
+      id,
+      agent: agentId,
+      routeId: route.id,
+      cycle: this.state.cycle,
+      text,
+      searches: this.live.searches,
+      sources: result.sources.slice(0, 8),
+      verdict,
+      ts: new Date().toISOString(),
+    };
+    this.live = null;
+
+    const s = this.state.stats;
+    s.turns += 1;
+    s.turnsToday += 1;
+    s.searches += result.searches || 0;
+    s.searchesToday += result.searches || 0;
+    s.inputTokens += result.usage.input || 0;
+    s.outputTokens += result.usage.output || 0;
+    this.state.messages.push(msg);
+    store.markDirty();
+
+    this.broadcast('msg_end', msg);
+    this.broadcast('stats', this.stats());
+    return msg;
+  }
+
+  applyVerdict(route, v) {
+    route.verdict = {
+      headline: String(v.headline || route.title).slice(0, 140),
+      severity: clamp(Number(v.severity) || 3, 1, 5),
+      timeline: String(v.timeline || 'Unknown').slice(0, 80),
+      status: ['resolved', 'open', 'escalate'].includes(v.status) ? v.status : 'open',
+      directives: (Array.isArray(v.directives) ? v.directives : []).slice(0, 5).map((d) => String(d).slice(0, 200)),
+      cycle: this.state.cycle,
+      at: new Date().toISOString(),
+    };
+    const titles = new Set(this.state.routes.map((r) => r.title.toLowerCase()));
+    for (const nr of Array.isArray(v.new_routes) ? v.new_routes : []) {
+      if (!nr?.title || this.state.routes.length >= MAX_ROUTES) continue;
+      const t = String(nr.title).slice(0, 80);
+      if (titles.has(t.toLowerCase())) continue;
+      titles.add(t.toLowerCase());
+      const fam = ['quantum', 'ai', 'infra'].includes(nr.family) ? nr.family : 'infra';
+      const added = {
+        id: `found-${crypto.randomBytes(4).toString('hex')}`,
+        family: fam,
+        title: t,
+        brief: String(nr.brief || t).slice(0, 400),
+        order: this.state.routes.length,
+        status: 'queued',
+        sessions: 0,
+        verdict: null,
+        discoveredBy: 'ARBITER',
+        discoveredFrom: route.id,
+      };
+      this.state.routes.push(added);
+      this.broadcast('route', publicRoute(added));
+    }
+    store.markDirty();
+  }
+}
+
+function extractVerdict(text) {
+  const m = text.match(/```verdict\s*([\s\S]*?)```/);
+  if (!m) return { text, verdict: null };
+  let verdict = null;
+  try {
+    verdict = JSON.parse(m[1].trim());
+  } catch {
+    const j = m[1].match(/\{[\s\S]*\}/);
+    if (j) {
+      try {
+        verdict = JSON.parse(j[0]);
+      } catch {}
+    }
+  }
+  return { text: text.replace(m[0], '').trim(), verdict };
+}
+
+function publicRoute(r) {
+  const { order, ...rest } = r;
+  return { ...rest, order };
+}
+
+const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export const council = new Council();
