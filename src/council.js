@@ -1,22 +1,18 @@
 // The council engine: runs forever, one route at a time, one agent turn at a time.
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
-import { AGENTS, SEQUENCE, COUNCIL_RULES } from './agents.js';
+import { AGENTS, SEQUENCE, SEAT_ORDER, COUNCIL_RULES } from './agents.js';
+import { resolveSeats } from './models.js';
 import * as store from './store.js';
 import { streamTurn, hasKey } from './llm.js';
 import { streamMock } from './mock.js';
 
 const env = (k, d) => (process.env[k] != null && process.env[k] !== '' ? process.env[k] : d);
-const MODEL = env('MODEL', 'claude-sonnet-5-5');
-const SCOUT_MODEL = env('SCOUT_MODEL', MODEL);
-const JUDGE_MODEL = env('JUDGE_MODEL', MODEL);
 const TURN_GAP_MS = Number(env('TURN_GAP_MS', 12000));
 const ROUTE_GAP_MS = Number(env('ROUTE_GAP_MS', 45000));
 const DAILY_TURN_CAP = Number(env('DAILY_TURN_CAP', 500));
-const DAILY_SEARCH_CAP = Number(env('DAILY_SEARCH_CAP', 200));
-const PRICE_IN = Number(env('PRICE_IN_PER_M', 3)); // USD per million input tokens
-const PRICE_OUT = Number(env('PRICE_OUT_PER_M', 15)); // USD per million output tokens
-const PRICE_SEARCH = Number(env('PRICE_PER_SEARCH', 0.01));
+const DAILY_SEARCH_CAP = Number(env('DAILY_SEARCH_CAP', 300));
+const DAILY_USD_CAP = Number(env('DAILY_USD_CAP', 10));
 const MAX_ROUTES = 80;
 
 export const MOCK = env('MOCK', '') === '1' || !hasKey();
@@ -28,7 +24,7 @@ class Council extends EventEmitter {
     this.phase = 'starting'; // starting | live | interlude | resting | error
     this.live = null; // { routeId, agent, msgId, text, searches, sources, startedAt }
     this.routeId = null;
-    this.abort = new AbortController();
+    this.models = {};
   }
 
   get state() {
@@ -37,7 +33,7 @@ class Council extends EventEmitter {
 
   stats() {
     const s = this.state.stats;
-    const cost = (s.inputTokens / 1e6) * PRICE_IN + (s.outputTokens / 1e6) * PRICE_OUT + s.searches * PRICE_SEARCH;
+    const cost = s.cost || 0;
     return {
       turns: s.turns,
       searches: s.searches,
@@ -60,7 +56,15 @@ class Council extends EventEmitter {
       routes: this.state.routes.map(publicRoute),
       messages: this.state.messages.slice(-80),
       stats: this.stats(),
+      seats: this.seats(),
     };
+  }
+
+  seats() {
+    return SEAT_ORDER.map((id) => {
+      const a = AGENTS[id];
+      return { id, name: a.name, vendor: a.vendor, role: a.role, color: a.color, model: this.models[id] || a.fallback, browses: a.web > 0 };
+    });
   }
 
   broadcast(type, data) {
@@ -78,6 +82,7 @@ class Council extends EventEmitter {
       s.day = store.today();
       s.turnsToday = 0;
       s.searchesToday = 0;
+      s.costToday = 0;
       store.markDirty();
     }
   }
@@ -94,11 +99,15 @@ class Council extends EventEmitter {
   }
 
   async start() {
-    console.log(`[council] starting in ${MOCK ? 'DEMO' : 'LIVE'} mode, model=${MODEL}`);
+    this.models = MOCK ? Object.fromEntries(SEAT_ORDER.map((id) => [id, AGENTS[id].fallback])) : await resolveSeats();
+    if (MOCK) resolveSeats().then((m) => { this.models = m; this.broadcast('seats', this.seats()); }).catch(() => {});
+    this.broadcast('seats', this.seats());
+    console.log(`[council] starting in ${MOCK ? 'DEMO' : 'LIVE'} mode`);
     for (;;) {
       try {
         this.rollDay();
-        if (!MOCK && (this.state.stats.turnsToday >= DAILY_TURN_CAP)) {
+        const st = this.state.stats;
+        if (!MOCK && (st.turnsToday >= DAILY_TURN_CAP || (st.costToday || 0) >= DAILY_USD_CAP)) {
           this.routeId = null;
           this.setPhase('resting');
           await sleep(60000);
@@ -146,7 +155,7 @@ class Council extends EventEmitter {
         }
       }
       transcript.push(msg);
-      if (agentId !== 'ARBITER') await sleep(MOCK ? 2500 : TURN_GAP_MS);
+      if (agentId !== 'CLAUDE') await sleep(MOCK ? 2500 : TURN_GAP_MS);
     }
 
     route.sessions += 1;
@@ -169,32 +178,33 @@ class Council extends EventEmitter {
     if (transcript.length) {
       lines.push('');
       lines.push('DEBATE SO FAR ON THIS ROUTE:');
-      for (const m of transcript) lines.push(`${m.agent}: ${m.text}`);
+      for (const m of transcript) lines.push(`${AGENTS[m.agent]?.name || m.agent} (${AGENTS[m.agent]?.role || ''}): ${m.text}`);
     }
     lines.push('');
-    lines.push(`YOUR TURN — ${agent.id} (${agent.role}). ${agent.task}`);
+    lines.push(`YOUR TURN — ${agent.name} (${agent.role}). ${agent.task}`);
     return lines.join('\n');
   }
 
   async turn(agentId, route, transcript, nth) {
     const agent = AGENTS[agentId];
     const id = crypto.randomUUID();
-    const useWeb = agent.usesWeb && this.state.stats.searchesToday < DAILY_SEARCH_CAP;
-    this.live = { id, agent: agentId, routeId: route.id, text: '', searches: [], sources: [], startedAt: Date.now() };
-    this.broadcast('msg_start', { id, agent: agentId, routeId: route.id, cycle: this.state.cycle });
+    const web = this.state.stats.searchesToday < DAILY_SEARCH_CAP ? agent.web : 0;
+    const model = this.models[agentId] || agent.fallback;
+    this.live = { id, agent: agentId, model, routeId: route.id, text: '', reasoning: '', pages: [], startedAt: Date.now() };
+    this.broadcast('msg_start', { id, agent: agentId, model, routeId: route.id, cycle: this.state.cycle, browsing: web > 0 });
 
     const handlers = {
       onText: (t) => {
         this.live.text += t;
         this.broadcast('delta', { id, text: t });
       },
-      onSearch: (q) => {
-        this.live.searches.push(q);
-        this.broadcast('search', { id, query: q });
+      onReasoning: (t) => {
+        this.live.reasoning += t;
+        this.broadcast('reasoning', { id, text: t });
       },
-      onSource: (s) => {
-        this.live.sources.push(s);
-        this.broadcast('source', { id, ...s });
+      onPage: (p) => {
+        this.live.pages.push(p);
+        this.broadcast('page', { id, agent: agentId, ...p });
       },
     };
 
@@ -202,20 +212,20 @@ class Council extends EventEmitter {
     if (MOCK) {
       result = await streamMock({ agentId, route, nth, handlers });
     } else {
-      const model = agentId === 'ECHO' ? SCOUT_MODEL : agentId === 'ARBITER' ? JUDGE_MODEL : MODEL;
       result = await streamTurn({
         model,
-        system: `${COUNCIL_RULES}\n\n${agent.persona}`,
+        system: `${COUNCIL_RULES}\n\nYour seat: ${agent.name} (${agent.role}).\n${agent.persona}`,
         messages: [{ role: 'user', content: this.buildPrompt(agent, route, transcript) }],
         maxTokens: agent.maxTokens,
-        web: useWeb,
+        reasoning: agent.reasoning,
+        web,
         handlers,
       });
     }
 
     let text = result.text;
     let verdict = null;
-    if (agentId === 'ARBITER') {
+    if (agentId === 'CLAUDE') {
       ({ text, verdict } = extractVerdict(text));
       if (verdict) this.applyVerdict(route, verdict);
     }
@@ -223,11 +233,12 @@ class Council extends EventEmitter {
     const msg = {
       id,
       agent: agentId,
+      model,
       routeId: route.id,
       cycle: this.state.cycle,
       text,
-      searches: this.live.searches,
-      sources: result.sources.slice(0, 8),
+      reasoning: (result.reasoning || '').slice(0, 6000),
+      pages: result.pages.slice(0, 8),
       verdict,
       ts: new Date().toISOString(),
     };
@@ -236,8 +247,10 @@ class Council extends EventEmitter {
     const s = this.state.stats;
     s.turns += 1;
     s.turnsToday += 1;
-    s.searches += result.searches || 0;
-    s.searchesToday += result.searches || 0;
+    s.searches += web > 0 ? 1 : 0;
+    s.searchesToday += web > 0 ? 1 : 0;
+    s.cost = (s.cost || 0) + (result.usage.cost || 0);
+    s.costToday = (s.costToday || 0) + (result.usage.cost || 0);
     s.inputTokens += result.usage.input || 0;
     s.outputTokens += result.usage.output || 0;
     this.state.messages.push(msg);
@@ -274,7 +287,7 @@ class Council extends EventEmitter {
         status: 'queued',
         sessions: 0,
         verdict: null,
-        discoveredBy: 'ARBITER',
+        discoveredBy: 'CLAUDE',
         discoveredFrom: route.id,
       };
       this.state.routes.push(added);

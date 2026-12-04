@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as store from './src/store.js';
 import { council, MOCK } from './src/council.js';
-import { AGENTS } from './src/agents.js';
+import { preview } from './src/preview.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.resolve('public');
@@ -21,7 +21,6 @@ const config = () => ({
     x: process.env.X_URL || '',
     github: process.env.GITHUB_URL || '',
   },
-  agents: Object.values(AGENTS).map(({ id, role, color }) => ({ id, role, color })),
 });
 
 const TYPES = {
@@ -70,6 +69,17 @@ const server = http.createServer((req, res) => {
     res.write(`retry: 3000\n\n`);
     clients.add(res);
     req.on('close', () => clients.delete(res));
+    return;
+  }
+
+  if (p === '/api/preview') {
+    const target = url.searchParams.get('url');
+    preview(target)
+      .then((d) => {
+        res.writeHead(d ? 200 : 400, { 'content-type': 'application/json', 'cache-control': 'public, max-age=86400' });
+        res.end(JSON.stringify(d || { error: 'bad url' }));
+      })
+      .catch(() => json(res, 500, { error: 'preview failed' }));
     return;
   }
 

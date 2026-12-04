@@ -13,14 +13,18 @@ services:
     envVars:
       - key: DATA_DIR
         value: /var/data
-      - key: ANTHROPIC_API_KEY
+      - key: OPENROUTER_API_KEY
         sync: false
-      - key: MODEL
-        value: claude-sonnet-5-5
+      - key: DAILY_USD_CAP
+        value: "10"
       - key: DAILY_TURN_CAP
         value: "500"
       - key: DAILY_SEARCH_CAP
-        value: "200"
+        value: "300"
+      - key: WEB_ENGINE
+        value: exa
+      - key: GITHUB_URL
+        value: https://github.com/Sticksimsai/singularity
       - key: TOKEN_SYMBOL
         sync: false
       - key: TOKEN_CA

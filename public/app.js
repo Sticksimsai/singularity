@@ -1,150 +1,197 @@
-// Singularity front end: live chamber over SSE, plus the event-horizon canvas.
+// Singularity front end: six seat windows (browser, working, words), live transcript, wavefront drawing.
 
-const AG = {
-  ECHO: { role: 'Scout', color: '#7fd1c7', blurb: 'Searches the live web and brings back what is true right now: numbers, dates, named proposals.' },
-  VEX: { role: 'Breaker', color: '#ff5a4e', blurb: 'Thinks like the attacker. Who is exposed, what it would take, and how soon.' },
-  FORGE: { role: 'Builder', color: '#e9c46a', blurb: 'Designs the fix: protocol changes, wallet changes, and what a holder can do today.' },
-  DOUBT: { role: 'Skeptic', color: '#9b8cff', blurb: 'Attacks weak reasoning on both sides, the fear and the hand-waving alike.' },
-  ARBITER: { role: 'Judge', color: '#f2f2f2', blurb: 'Closes each route with a verdict, a severity, and directives to build.' },
-};
-const ORDER = ['ECHO', 'VEX', 'FORGE', 'DOUBT', 'ARBITER'];
-const FAMILIES = { quantum: 'Quantum', ai: 'Artificial intelligence', infra: 'Infrastructure' };
-
-// Geometric sigils, one per agent.
-function sigil(id) {
-  const c = AG[id]?.color || '#fff';
-  const shapes = {
-    ECHO: `<circle cx="20" cy="20" r="3.2" fill="${c}"/><path d="M11 20a9 9 0 0 1 18 0M6 20a14 14 0 0 1 28 0" fill="none" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/>`,
-    VEX: `<path d="M20 6 L34 32 H6 Z" fill="none" stroke="${c}" stroke-width="1.8" stroke-linejoin="round"/><path d="M17 17 L23 22 L18 26" fill="none" stroke="${c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`,
-    FORGE: `<rect x="7" y="7" width="26" height="26" rx="2" fill="none" stroke="${c}" stroke-width="1.8"/><rect x="14" y="14" width="12" height="12" fill="${c}"/>`,
-    DOUBT: `<circle cx="20" cy="20" r="13" fill="none" stroke="${c}" stroke-width="1.8"/><path d="M11 29 L29 11" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/>`,
-    ARBITER: `<path d="M6 14 H34 M20 14 V33 M13 33 H27" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/><circle cx="20" cy="8" r="2.6" fill="${c}"/>`,
-  };
-  return `<svg class="sigil" viewBox="0 0 40 40" aria-hidden="true">${shapes[id] || ''}</svg>`;
-}
-
-const $ = (s) => document.querySelector(s);
+const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
-const host = (u) => {
-  try {
-    return new URL(u).hostname.replace(/^www\./, '');
-  } catch {
-    return u;
-  }
-};
+const FIELD = { quantum: 'Quantum', ai: 'AI', infra: 'Infrastructure' };
+const RULING = { resolved: 'Fix available', open: 'Fix in design', escalate: 'Escalated' };
 
 const S = {
+  seats: [],
+  seatById: {},
   routes: new Map(),
   routeId: null,
   phase: 'starting',
   speaking: null,
   following: true,
-  viewing: null, // routeId when browsing an archived route
+  viewing: null,
   lastRouteInFeed: null,
-  mode: 'live',
+  live: {}, // msgId -> { agent, text, reasoning }
 };
 
-// ---------------- rendering ----------------
+// Judge's machine-readable verdict block is hidden while it streams.
+const visible = (agent, t) => (agent === 'CLAUDE' ? t.split('```')[0] : t);
 
-function renderRoutes() {
-  const groups = {};
-  for (const r of [...S.routes.values()].sort((a, b) => a.order - b.order)) (groups[r.family] ||= []).push(r);
-  $('#routeList').innerHTML = Object.keys(FAMILIES)
-    .filter((f) => groups[f])
-    .map(
-      (f) => `<div class="family"><h3>${FAMILIES[f]}</h3>${groups[f]
-        .map((r) => {
-          const cls = ['route', r.status === 'live' ? 'live' : r.verdict ? 'judged' : '', r.verdict ? `sev-${r.verdict.severity}` : '', S.viewing === r.id ? 'selected' : ''].join(' ');
-          return `<button class="${cls}" data-route="${r.id}" type="button"><span class="dot"></span><span>${esc(r.title)}${r.discoveredBy ? '<span class="found">Found by the council</span>' : ''}</span></button>`;
-        })
-        .join('')}</div>`
-    )
-    .join('');
+// ---------------- seats ----------------
+
+function buildSeats(seats) {
+  S.seats = seats;
+  S.seatById = Object.fromEntries(seats.map((s) => [s.id, s]));
+  const box = $('#seats');
+  for (const s of seats) {
+    let el = document.getElementById(`seat-${s.id}`);
+    if (!el) {
+      el = document.createElement('article');
+      el.className = 'seat';
+      el.id = `seat-${s.id}`;
+      el.innerHTML = `
+        <div class="seat-head">
+          <span class="seat-name"><i style="background:${s.color}"></i>${esc(s.name)}</span>
+          <span class="seat-model"></span>
+          <span class="seat-role">${esc(s.role)}</span>
+        </div>
+        <div class="seat-state">Waiting for the floor</div>
+        <div class="browser">
+          <div class="b-bar"><span class="b-dots"><span></span><span></span><span></span></span><span class="b-url">about:blank</span></div>
+          <div class="b-view"><span class="b-idle">${s.browses ? 'No pages open yet' : 'This seat argues from the transcript, without browsing'}</span></div>
+          <div class="b-tabs"></div>
+        </div>
+        <div class="work"><h4>Working</h4><div class="work-text"><span></span></div></div>
+        <div class="said"><h4>Said</h4><div class="said-text"></div></div>`;
+      el.querySelector('.b-tabs').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-i]');
+        if (b) showPage(s.id, Number(b.dataset.i));
+      });
+      el._pages = [];
+      box.appendChild(el);
+    }
+    $('.seat-model', el).textContent = s.model;
+    $('.seat-model', el).title = s.model;
+  }
+  $('#footModels').textContent = seats.map((s) => s.name).join(', ');
+  waves.build(seats);
 }
 
-function sevHtml(n) {
-  return `<span class="sev ${n >= 4 ? 'hot' : ''}" aria-label="Severity ${n} of 5">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}"></i>`).join('')}</span>`;
-}
-const statusWord = { resolved: 'Fix available', open: 'Fix in design', escalate: 'Escalated' };
+const seatEl = (id) => document.getElementById(`seat-${id}`);
 
-function rulingHtml(v) {
-  if (!v) return '';
-  return `<div class="ruling"><h4>${esc(v.headline)}</h4>
-    <div class="facts"><span>Severity ${sevHtml(v.severity)}</span><span>Timeline <b>${esc(v.timeline)}</b></span><span class="st-${v.status}">${statusWord[v.status] || v.status}</span></div>
-    ${v.directives?.length ? `<ul>${v.directives.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}</div>`;
+function setSeatState(id, txt) {
+  const el = seatEl(id);
+  if (el) $('.seat-state', el).textContent = txt;
 }
 
-function renderVerdicts() {
-  const list = [...S.routes.values()].filter((r) => r.verdict).sort((a, b) => (b.verdict.at || '').localeCompare(a.verdict.at || ''));
-  if (!list.length) return;
-  $('#verdictList').innerHTML = list
-    .slice(0, 12)
-    .map(
-      (r) => `<article class="v-card"><span class="route-name">${esc(r.title)}</span><h3>${esc(r.verdict.headline)}</h3>
-      <div class="facts">${sevHtml(r.verdict.severity)}<span class="st-${r.verdict.status}">${statusWord[r.verdict.status] || ''}</span><span>${esc(r.verdict.timeline)}</span></div>
-      ${r.verdict.directives?.length ? `<ul>${r.verdict.directives.slice(0, 3).map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}</article>`
-    )
-    .join('');
+function resetSeatTurn(id) {
+  const el = seatEl(id);
+  if (!el) return;
+  el._pages = [];
+  $('.b-tabs', el).innerHTML = '';
+  $('.work-text span', el).textContent = '';
+  $('.said-text', el).textContent = '';
 }
 
-function dividerFor(routeId) {
-  const r = S.routes.get(routeId);
-  const li = document.createElement('li');
-  li.className = 'divider';
-  li.textContent = r ? r.title : 'New route';
-  return li;
+function addPage(id, p) {
+  const el = seatEl(id);
+  if (!el || el._pages.some((x) => x.url === p.url)) return;
+  el._pages.push({ ...p });
+  const i = el._pages.length - 1;
+  $('.b-tabs', el).insertAdjacentHTML('beforeend', `<button type="button" data-i="${i}" title="${esc(p.url)}">${esc(host(p.url))}</button>`);
+  showPage(id, i);
+  fetch(`/api/preview?url=${encodeURIComponent(p.url)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (!d) return;
+      const pg = el._pages[i];
+      if (!pg) return;
+      pg.image = d.image;
+      if (!pg.title || pg.title === pg.url) pg.title = d.title || pg.title;
+      if (!pg.snippet) pg.snippet = d.description;
+      if (el._cur === i) showPage(id, i);
+    })
+    .catch(() => {});
 }
+
+function showPage(id, i) {
+  const el = seatEl(id);
+  const p = el?._pages[i];
+  if (!p) return;
+  el._cur = i;
+  $('.b-url', el).innerHTML = `<a href="${esc(p.url)}" target="_blank" rel="noopener nofollow">${esc(p.url.replace(/^https?:\/\//, ''))}</a>`;
+  const shot = p.image
+    ? `<div class="b-shot img" style="background-image:url('${esc(p.image).replace(/'/g, '%27')}')">${esc(host(p.url))}</div>`
+    : `<div class="b-shot">${esc(host(p.url))}</div>`;
+  $('.b-view', el).innerHTML = `${shot}<div><div class="b-title">${esc(p.title || host(p.url))}</div><div class="b-snip">${esc(p.snippet || '')}</div></div>`;
+  el.querySelectorAll('.b-tabs button').forEach((b) => b.classList.toggle('cur', Number(b.dataset.i) === i));
+}
+
+function fillSeatFromMessage(m) {
+  const el = seatEl(m.agent);
+  if (!el) return;
+  resetSeatTurn(m.agent);
+  for (const p of m.pages || []) addPage(m.agent, p);
+  $('.work-text span', el).textContent = m.reasoning || (m.text ? 'This model did not share its working.' : '');
+  $('.said-text', el).textContent = visible(m.agent, m.text || '');
+  setSeatState(m.agent, `Last spoke ${fmtTime(m.ts)}`);
+}
+
+function setSpeaking(id, mode) {
+  S.speaking = id;
+  document.querySelectorAll('.seat').forEach((el) => el.classList.remove('on', 'speaking'));
+  if (id) {
+    const el = seatEl(id);
+    el?.classList.add('on');
+    if (mode === 'speaking') el?.classList.add('speaking');
+  }
+  waves.focus(id);
+  const s = S.seatById[id];
+  $('#specSpeaker').textContent = s ? `${s.name}, ${s.role.toLowerCase()}` : '–';
+}
+
+// ---------------- transcript ----------------
 
 function msgEl(m) {
+  const s = S.seatById[m.agent] || { name: m.agent, role: '', color: '#fff' };
   const li = document.createElement('li');
   li.className = `msg ${m.agent}`;
   li.id = `m-${m.id}`;
-  li.style.color = 'inherit';
-  li.innerHTML = `${sigil(m.agent)}<div>
-    <div class="who"><span style="color:${AG[m.agent]?.color}">${m.agent}</span><span class="role">${AG[m.agent]?.role || ''}</span><time>${fmtTime(m.ts)}</time></div>
-    <ul class="searches">${(m.searches || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>
-    <div class="say">${esc(m.text || '')}</div>
-    <div class="sources">${(m.sources || []).map(srcLink).join('')}</div>
-    ${m.verdict ? rulingHtml(m.verdict) : ''}
-  </div>`;
+  const v = m.verdict;
+  li.innerHTML = `<div class="who"><b><i style="background:${s.color}"></i>${esc(s.name)}</b><span>${esc(s.role)}</span><time>${fmtTime(m.ts)}</time></div>
+    <div class="say">${esc(visible(m.agent, m.text || ''))}</div>
+    ${m.pages?.length ? `<div class="read">${m.pages.map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener nofollow" title="${esc(p.title)}">${esc(host(p.url))}</a>`).join('')}</div>` : ''}
+    ${m.reasoning ? `<details class="working"><summary>Show working</summary><pre>${esc(m.reasoning)}</pre></details>` : ''}
+    ${v ? `<div class="ruling"><div class="r-head">${esc(v.headline)}</div>
+      <dl><div><dt>Severity</dt><dd>${sev(v.severity)} ${v.severity} of 5</dd></div><div><dt>Timeline</dt><dd>${esc(v.timeline)}</dd></div><div><dt>Ruling</dt><dd>${RULING[v.status] || esc(v.status)}</dd></div></dl>
+      ${v.directives?.length ? `<ol>${v.directives.map((d) => `<li>${esc(d)}</li>`).join('')}</ol>` : ''}</div>` : ''}`;
   return li;
 }
-const srcLink = (s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener nofollow" title="${esc(s.title)}">${esc(host(s.url))}</a>`;
+const sev = (n) => `<span class="sev">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}"></i>`).join('')}</span>`;
 
-function appendToFeed(el, routeId) {
+function append(el, routeId) {
   const feed = $('#feed');
   if (routeId && routeId !== S.lastRouteInFeed) {
-    feed.appendChild(dividerFor(routeId));
+    const d = document.createElement('li');
+    d.className = 'divider';
+    d.textContent = S.routes.get(routeId)?.title || 'New route';
+    feed.appendChild(d);
     S.lastRouteInFeed = routeId;
   }
   feed.appendChild(el);
-  while (feed.children.length > 260) feed.firstElementChild.remove();
+  while (feed.children.length > 240) feed.firstElementChild.remove();
   if (S.following) feed.scrollTop = feed.scrollHeight;
 }
 
-function renderStatus() {
+// ---------------- routes table, spec, stats ----------------
+
+function renderRoutes() {
+  const rows = [...S.routes.values()].sort((a, b) => a.order - b.order);
+  $('#routeRows').innerHTML = rows
+    .map((r) => {
+      const v = r.verdict;
+      const cls = [r.status === 'live' ? 'live' : '', S.viewing === r.id ? 'sel' : ''].join(' ');
+      return `<tr class="${cls}" data-route="${r.id}" tabindex="0">
+        <td><span class="r-title">${esc(r.title)}</span>${r.discoveredBy ? '<span class="found">added by the council</span>' : ''}${v ? `<div class="r-head">${esc(v.headline)}</div>` : ''}</td>
+        <td class="mono">${FIELD[r.family] || r.family}</td>
+        <td class="mono">${v ? sev(v.severity) : r.status === 'live' ? 'In debate' : 'Queued'}</td>
+        <td class="mono">${v ? RULING[v.status] || v.status : '–'}</td>
+        <td class="mono">${v ? esc(v.timeline) : '–'}</td></tr>`;
+    })
+    .join('');
+}
+
+function renderSpec() {
   const r = S.routes.get(S.routeId);
-  const st = $('#status');
-  const map = {
-    starting: 'Connecting to the council',
-    live: r ? `In session on <b>${esc(r.title)}</b>` : 'In session',
-    interlude: 'Recess. The next route opens shortly',
-    resting: 'The council has used today\'s compute and is resting until midnight UTC',
-    error: 'Signal lost. The council will reconvene shortly',
-  };
-  st.innerHTML = map[S.phase] || '';
-  if (r && S.phase === 'live') {
-    $('#routeTitle').textContent = r.title;
-    $('#routeBrief').textContent = r.brief;
-  }
-  const sp = $('#speaking');
-  if (S.speaking && S.phase === 'live') {
-    const a = AG[S.speaking];
-    sp.hidden = false;
-    sp.style.color = a.color;
-    sp.innerHTML = `${sigil(S.speaking)}<span>${S.speaking} is speaking</span><span class="wave"><i></i><i></i><i></i></span>`;
-  } else sp.hidden = true;
+  $('#specRoute').textContent = r ? r.title : 'Between routes';
+  const phases = { starting: 'Convening', live: 'In session', interlude: 'Recess', resting: 'Resting until 00:00 UTC', error: 'Signal lost, retrying' };
+  $('#specPhase').textContent = phases[S.phase] || S.phase;
 }
 
 function renderStats(s) {
@@ -152,45 +199,31 @@ function renderStats(s) {
   const n = (x) => Number(x || 0).toLocaleString();
   $('#mTurns').textContent = n(s.turns);
   $('#mSearches').textContent = n(s.searches);
-  $('#mJudged').textContent = `${n(s.routesJudged)} of ${n(s.routesTotal)}`;
-  $('#mCost').textContent = `$${Number(s.computeUsd || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  $('#cycle').textContent = `Cycle ${s.cycle}`;
+  $('#mJudged').textContent = `${n(s.routesJudged)}/${n(s.routesTotal)}`;
+  $('#mCost').textContent = `$${Number(s.computeUsd || 0).toFixed(2)}`;
+  $('#specCycle').textContent = s.cycle;
 }
 
 function renderConfig(c) {
-  S.mode = c.mode;
   const mode = $('#mode');
   mode.hidden = false;
   mode.className = `mode ${c.mode}`;
   mode.textContent = c.mode === 'live' ? 'Live' : 'Demo feed';
-  mode.title = c.mode === 'live' ? 'The council is running live' : 'Scripted demo: the live council is not connected yet';
   if (c.token?.ca) {
     const b = $('#ca');
     b.hidden = false;
     b.textContent = `${c.token.symbol ? '$' + c.token.symbol + ' ' : ''}${c.token.ca.slice(0, 4)}…${c.token.ca.slice(-4)}`;
-    b.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(c.token.ca);
-        toast('Contract address copied');
-      } catch {
-        toast(c.token.ca);
-      }
-    };
+    b.onclick = () => navigator.clipboard.writeText(c.token.ca).then(() => toast('Contract address copied'), () => toast(c.token.ca));
   }
   if (c.token?.buyUrl) Object.assign($('#buy'), { hidden: false, href: c.token.buyUrl });
   if (c.links?.x) Object.assign($('#x'), { hidden: false, href: c.links.x });
+  if (c.links?.github) Object.assign($('#gh'), { hidden: false, href: c.links.github });
   if (c.mode !== 'live') {
     const n = document.createElement('li');
     n.className = 'notice';
-    n.textContent = 'This is a scripted demo feed. When the live council is connected, these turns are written in real time by the agents, with real web searches and sources.';
+    n.textContent = 'Demo feed: these turns are scripted. When the council is connected, every line, page and piece of working here comes live from the models.';
     $('#feed').prepend(n);
   }
-}
-
-function renderSeats() {
-  $('#seats').innerHTML = ORDER.map(
-    (id) => `<div class="seat">${sigil(id)}<h3 style="color:${AG[id].color}">${id}</h3><p class="role">${AG[id].role}</p><p>${AG[id].blurb}</p></div>`
-  ).join('');
 }
 
 function toast(t) {
@@ -201,109 +234,209 @@ function toast(t) {
   setTimeout(() => el.remove(), 1800);
 }
 
-// Hide the judge's machine-readable verdict block while it streams.
-const visibleText = (agent, text) => (agent === 'ARBITER' ? text.split('```')[0] : text);
+// ---------------- wavefront drawing ----------------
+// Six circles share one tangent point: the singularity. Each circle is a seat.
+
+const waves = (() => {
+  const svg = $('#waves');
+  const NS = 'http://www.w3.org/2000/svg';
+  const P = { x: 1, y: 320 };
+  const radii = [62, 118, 182, 256, 340, 436];
+  const extra = [540, 660];
+  let rings = {};
+  let labels = {};
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const mk = (tag, attrs, parent = svg) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    parent.appendChild(e);
+    return e;
+  };
+  const cross = (x, y) => {
+    mk('line', { x1: x - 7, y1: y, x2: x + 7, y2: y, class: 'cross' });
+    mk('line', { x1: x, y1: y - 7, x2: x, y2: y + 7, class: 'cross' });
+  };
+
+  function build(seats) {
+    svg.innerHTML = '';
+    mk('line', { x1: 0, y1: P.y, x2: 900, y2: P.y, class: 'axis' });
+    mk('line', { x1: P.x, y1: 0, x2: P.x, y2: 640, class: 'axis' });
+    for (const r of extra) mk('circle', { cx: P.x + r, cy: P.y, r, class: 'ring', style: 'stroke:rgba(233,233,240,.14)' });
+    rings = {};
+    labels = {};
+    seats.forEach((s, i) => {
+      const r = radii[i] || 60 + i * 80;
+      rings[s.id] = mk('circle', { cx: P.x + r, cy: P.y, r, class: 'ring' });
+      cross(P.x + r, P.y);
+      const a = -Math.PI / 2 + 0.55 - i * 0.05;
+      const lx = P.x + r + Math.cos(a) * r;
+      const ly = P.y + Math.sin(a) * r;
+      labels[s.id] = mk('text', { x: lx + 8, y: ly - 6 });
+      labels[s.id].textContent = s.name;
+    });
+    const big = radii[5];
+    const a = -0.42;
+    mk('line', { x1: P.x + big, y1: P.y, x2: P.x + big + Math.cos(a) * (big + 40), y2: P.y + Math.sin(a) * (big + 40), class: 'axis' });
+    const tl = mk('text', { x: P.x + big + Math.cos(a) * 250, y: P.y + Math.sin(a) * 250 - 10 });
+    tl.textContent = 'n qubits';
+    mk('circle', { cx: P.x, cy: P.y, r: 3.5, style: 'fill:#ecebf2;stroke:none' });
+    const t0 = mk('text', { x: P.x + 12, y: P.y - 14 });
+    t0.textContent = 'Q-day';
+    const t1 = mk('text', { x: P.x + 140, y: P.y - 8 });
+    t1.textContent = 'vt';
+    pulses = mk('g', {});
+  }
+  let pulses;
+
+  function focus(id) {
+    for (const k in rings) {
+      rings[k].classList.toggle('on', k === id);
+      labels[k].classList.toggle('on', k === id);
+    }
+    if (id) pulse(id);
+  }
+
+  function pulse(id) {
+    if (reduce || !pulses) return;
+    const color = S.seatById[id]?.color || '#ecebf2';
+    const c = mk('circle', { cx: P.x, cy: P.y, r: 1, class: 'pulse', stroke: color }, pulses);
+    const t0 = performance.now();
+    const dur = 2600;
+    (function step(t) {
+      const k = Math.min(1, (t - t0) / dur);
+      const r = 4 + k * 520;
+      c.setAttribute('r', r);
+      c.setAttribute('cx', P.x + r);
+      c.setAttribute('stroke-opacity', (1 - k) * 0.9);
+      if (k < 1) requestAnimationFrame(step);
+      else c.remove();
+    })(t0);
+  }
+
+  return { build, focus, pulse };
+})();
+
+// Pulse the active ring while a model is streaming.
+let lastPulse = 0;
+function tick() {
+  if (S.speaking && performance.now() - lastPulse > 1400) {
+    lastPulse = performance.now();
+    waves.pulse(S.speaking);
+  }
+}
 
 // ---------------- live wiring ----------------
 
-let liveBuf = {};
+async function loadLive() {
+  const st = await fetch('/api/state').then((r) => r.json());
+  return st;
+}
 
 async function boot() {
-  renderSeats();
-  const st = await fetch('/api/state').then((r) => r.json());
+  const st = await loadLive();
   for (const r of st.routes) S.routes.set(r.id, r);
   S.routeId = st.routeId;
   S.phase = st.phase;
+  buildSeats(st.seats);
   renderConfig(st.config);
-  for (const m of st.messages) appendToFeed(msgEl(m), m.routeId);
-  if (st.live) {
-    S.speaking = st.live.agent;
-    liveBuf[st.live.id] = { agent: st.live.agent, text: st.live.text };
-    const el = msgEl({ ...st.live, text: visibleText(st.live.agent, st.live.text), ts: new Date(st.live.startedAt).toISOString() });
-    el.classList.add('streaming');
-    appendToFeed(el, st.live.routeId);
+  const lastBy = {};
+  for (const m of st.messages) {
+    append(msgEl(m), m.routeId);
+    lastBy[m.agent] = m;
   }
+  for (const m of Object.values(lastBy)) fillSeatFromMessage(m);
+  if (st.live) startLive(st.live, true);
   renderRoutes();
-  renderVerdicts();
+  renderSpec();
   renderStats(st.stats);
-  renderStatus();
-  hole.setSpeaker(S.speaking);
   connect();
+  setInterval(tick, 300);
+}
+
+function startLive(l, restoring) {
+  S.live[l.id] = { agent: l.agent, text: l.text || '', reasoning: l.reasoning || '' };
+  resetSeatTurn(l.agent);
+  const el = seatEl(l.agent);
+  if (el) {
+    for (const p of l.pages || []) addPage(l.agent, p);
+    $('.work-text span', el).textContent = l.reasoning || '';
+    $('.said-text', el).textContent = visible(l.agent, l.text || '');
+  }
+  setSeatState(l.agent, l.text ? 'Speaking' : l.browsing || l.pages?.length ? 'Reading and thinking' : 'Thinking');
+  setSpeaking(l.agent, l.text ? 'speaking' : 'thinking');
+  if (!S.viewing) {
+    const m = msgEl({ id: l.id, agent: l.agent, text: l.text || '', ts: new Date().toISOString() });
+    m.classList.add('streaming');
+    append(m, l.routeId);
+  }
 }
 
 function connect() {
   const es = new EventSource('/api/stream');
   const on = (t, fn) => es.addEventListener(t, (e) => fn(JSON.parse(e.data)));
 
+  on('seats', (seats) => buildSeats(seats));
   on('phase', (d) => {
     S.phase = d.phase;
     if (d.routeId) S.routeId = d.routeId;
-    if (d.phase !== 'live') S.speaking = null;
-    hole.setSpeaker(S.speaking);
-    renderStatus();
+    if (d.phase !== 'live') setSpeaking(null);
+    renderSpec();
   });
   on('route', (r) => {
     S.routes.set(r.id, r);
     if (r.status === 'live') S.routeId = r.id;
     renderRoutes();
-    renderVerdicts();
-    renderStatus();
+    renderSpec();
   });
-  on('msg_start', (d) => {
-    S.speaking = d.agent;
-    hole.setSpeaker(d.agent);
-    liveBuf[d.id] = { agent: d.agent, text: '' };
-    renderStatus();
-    if (S.viewing) return;
-    const el = msgEl({ id: d.id, agent: d.agent, text: '', ts: new Date().toISOString() });
-    el.classList.add('streaming');
-    appendToFeed(el, d.routeId);
+  on('msg_start', (d) => startLive({ ...d, text: '', reasoning: '' }));
+  on('reasoning', (d) => {
+    const b = S.live[d.id];
+    if (!b) return;
+    b.reasoning += d.text;
+    const el = seatEl(b.agent);
+    if (el) $('.work-text span', el).textContent = b.reasoning.slice(-1200);
+  });
+  on('page', (d) => {
+    const b = S.live[d.id];
+    if (!b) return;
+    addPage(b.agent, d);
+    setSeatState(b.agent, `Reading ${host(d.url)}`);
   });
   on('delta', (d) => {
-    const b = liveBuf[d.id];
+    const b = S.live[d.id];
     if (!b) return;
+    if (!b.text) {
+      setSeatState(b.agent, 'Speaking');
+      setSpeaking(b.agent, 'speaking');
+    }
     b.text += d.text;
-    hole.pulse();
-    const el = document.querySelector(`#m-${CSS.escape(d.id)} .say`);
-    if (el) {
-      el.textContent = visibleText(b.agent, b.text);
+    const v = visible(b.agent, b.text);
+    const el = seatEl(b.agent);
+    if (el) $('.said-text', el).textContent = v;
+    const t = document.querySelector(`#m-${CSS.escape(d.id)} .say`);
+    if (t) {
+      t.textContent = v;
       if (S.following) $('#feed').scrollTop = $('#feed').scrollHeight;
     }
   });
-  on('search', (d) => {
-    const ul = document.querySelector(`#m-${CSS.escape(d.id)} .searches`);
-    if (ul) ul.insertAdjacentHTML('beforeend', `<li>${esc(d.query)}</li>`);
-  });
-  on('source', (d) => {
-    const box = document.querySelector(`#m-${CSS.escape(d.id)} .sources`);
-    if (box && box.children.length < 8) box.insertAdjacentHTML('beforeend', srcLink(d));
-  });
   on('msg_end', (m) => {
-    delete liveBuf[m.id];
-    S.speaking = null;
-    hole.setSpeaker(null);
-    renderStatus();
+    delete S.live[m.id];
+    setSpeaking(null);
+    fillSeatFromMessage(m);
     const old = document.getElementById(`m-${m.id}`);
     if (old) old.replaceWith(msgEl(m));
-    else if (!S.viewing) appendToFeed(msgEl(m), m.routeId);
+    else if (!S.viewing) append(msgEl(m), m.routeId);
   });
   on('stats', renderStats);
-  on('cycle', (d) => toast(`Cycle ${d.cycle} begins: every route is re-examined`));
+  on('cycle', (d) => toast(`Cycle ${d.cycle}: every route is re-examined`));
   es.onerror = () => {
     S.phase = 'error';
-    renderStatus();
-  };
-  es.onopen = () => {
-    if (S.phase === 'error') S.phase = 'live';
-    renderStatus();
+    renderSpec();
   };
 }
 
-// Browse an archived route, or return to live.
-$('#routeList').addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-route]');
-  if (!btn) return;
-  const id = btn.dataset.route;
+// Archive: select a route row to read its debate; back to live from the button.
+async function openRoute(id) {
   if (id === S.routeId && S.phase === 'live') return backToLive();
   const data = await fetch(`/api/route/${id}`).then((r) => r.json());
   S.viewing = id;
@@ -311,15 +444,14 @@ $('#routeList').addEventListener('click', async (e) => {
   const feed = $('#feed');
   feed.innerHTML = '';
   S.lastRouteInFeed = null;
-  if (!data.messages.length) {
-    feed.innerHTML = `<li class="notice">The council has not reached ${esc(data.route.title)} yet. It is on the agenda.</li>`;
-  } else data.messages.forEach((m) => appendToFeed(msgEl(m), m.routeId));
+  if (!data.messages.length) feed.innerHTML = `<li class="notice">The council has not reached ${esc(data.route.title)} yet.</li>`;
+  else data.messages.forEach((m) => append(msgEl(m), m.routeId));
   feed.scrollTop = 0;
   $('#follow').setAttribute('aria-pressed', 'false');
   $('#follow').textContent = 'Back to live';
   renderRoutes();
-  if (matchMedia('(max-width: 760px)').matches) $('.chamber').scrollIntoView({ behavior: 'smooth' });
-});
+  $('.transcript').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 
 async function backToLive() {
   S.viewing = null;
@@ -328,18 +460,27 @@ async function backToLive() {
   $('#follow').textContent = 'Following live';
   $('#feed').innerHTML = '';
   S.lastRouteInFeed = null;
-  liveBuf = {};
-  const st = await fetch('/api/state').then((r) => r.json());
-  for (const m of st.messages) appendToFeed(msgEl(m), m.routeId);
+  const st = await loadLive();
+  for (const m of st.messages) append(msgEl(m), m.routeId);
   if (st.live) {
-    liveBuf[st.live.id] = { agent: st.live.agent, text: st.live.text };
-    const el = msgEl({ ...st.live, text: visibleText(st.live.agent, st.live.text), ts: new Date().toISOString() });
-    el.classList.add('streaming');
-    appendToFeed(el, st.live.routeId);
+    const m = msgEl({ ...st.live, text: st.live.text, ts: new Date().toISOString() });
+    m.classList.add('streaming');
+    append(m, st.live.routeId);
   }
   renderRoutes();
 }
 
+$('#routeRows').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-route]');
+  if (tr) openRoute(tr.dataset.route);
+});
+$('#routeRows').addEventListener('keydown', (e) => {
+  const tr = e.target.closest('tr[data-route]');
+  if (tr && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    openRoute(tr.dataset.route);
+  }
+});
 $('#follow').addEventListener('click', () => {
   if (S.viewing) return backToLive();
   S.following = !S.following;
@@ -354,129 +495,7 @@ $('#feed').addEventListener('wheel', (e) => {
   }
 });
 
-// ---------------- the singularity ----------------
-// Five streams of matter, one per agent, spiral into a dark core on a tilted disc.
-// The speaking agent's stream brightens and speeds up.
-
-const hole = (() => {
-  const cv = $('#hole');
-  const ctx = cv.getContext('2d');
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let W = 0, H = 0, R = 0, dpr = 1;
-  let speaker = null;
-  let energy = 0;
-  const parts = [];
-  const N = 900;
-
-  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  const cols = Object.fromEntries(ORDER.map((id) => [id, rgb(AG[id].color)]));
-
-  function spawn(p, fresh) {
-    p.agent = ORDER[(Math.random() * ORDER.length) | 0];
-    p.r = fresh ? 1.25 + Math.random() * 2.1 : 2.6 + Math.random() * 0.8; // in units of core radius
-    p.a = Math.random() * Math.PI * 2;
-    p.z = (Math.random() - 0.5) * 0.08;
-    p.s = 0.6 + Math.random() * 0.9;
-    return p;
-  }
-  for (let i = 0; i < N; i++) parts.push(spawn({}, true));
-
-  function resize() {
-    dpr = Math.min(2, window.devicePixelRatio || 1);
-    const rect = cv.getBoundingClientRect();
-    W = cv.width = rect.width * dpr;
-    H = cv.height = rect.height * dpr;
-    R = Math.min(W, H) * 0.13;
-  }
-  addEventListener('resize', resize);
-  resize();
-
-  const tilt = 0.28; // vertical squash of the disc
-  const rot = -0.3; // disc rotation
-
-  function project(p) {
-    const x = Math.cos(p.a) * p.r * R;
-    const y = Math.sin(p.a) * p.r * R * tilt + p.z * R;
-    return [W / 2 + x * Math.cos(rot) - y * Math.sin(rot), H / 2 + x * Math.sin(rot) + y * Math.cos(rot), Math.sin(p.a)];
-  }
-
-  function drawParticle(p, X, Y) {
-    const c = cols[p.agent];
-    const hot = speaker === p.agent;
-    const base = speaker ? (hot ? 0.95 : 0.22) : 0.55;
-    const near = Math.max(0, 1 - (p.r - 1) / 2.6);
-    const alpha = Math.min(1, base * (0.35 + near * 0.9));
-    const size = (hot ? 1.9 : 1.2) * dpr * (0.6 + near * 0.8);
-    ctx.fillStyle = `rgba(${c[0]},${c[1]},${c[2]},${alpha})`;
-    ctx.fillRect(X - size / 2, Y - size / 2, size, size);
-  }
-
-  function frame(t) {
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = 'rgba(11,14,28,0.32)';
-    ctx.fillRect(0, 0, W, H);
-    energy *= 0.96;
-
-    const back = [], front = [];
-    for (const p of parts) {
-      const hot = speaker === p.agent;
-      const w = (0.0045 * p.s) / Math.pow(p.r, 1.5) * (hot ? 1.8 : 1) * (1 + energy * 0.6);
-      p.a += reduce ? 0 : w * 6;
-      p.r -= reduce ? 0 : 0.0009 * p.s * (hot ? 1.6 : 1);
-      if (p.r < 1.08) spawn(p, false);
-      const [X, Y, depth] = project(p);
-      (depth < 0 ? back : front).push([p, X, Y]);
-    }
-
-    ctx.globalCompositeOperation = 'lighter';
-    for (const [p, X, Y] of back) drawParticle(p, X, Y);
-
-    // lensed halo
-    ctx.globalCompositeOperation = 'source-over';
-    const halo = ctx.createRadialGradient(W / 2, H / 2, R * 0.9, W / 2, H / 2, R * 1.9);
-    const hc = speaker ? cols[speaker] : [232, 228, 218];
-    halo.addColorStop(0, `rgba(${hc[0]},${hc[1]},${hc[2]},${0.18 + energy * 0.2})`);
-    halo.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(W / 2, H / 2, R * 1.9, 0, Math.PI * 2);
-    ctx.fill();
-
-    // photon ring
-    ctx.strokeStyle = `rgba(${hc[0]},${hc[1]},${hc[2]},${0.55 + energy * 0.35})`;
-    ctx.lineWidth = 1.4 * dpr;
-    ctx.beginPath();
-    ctx.arc(W / 2, H / 2, R * 1.04, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // the core
-    ctx.fillStyle = '#000';
-    ctx.beginPath();
-    ctx.arc(W / 2, H / 2, R, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.globalCompositeOperation = 'lighter';
-    for (const [p, X, Y] of front) drawParticle(p, X, Y);
-
-    if (!reduce) requestAnimationFrame(frame);
-  }
-  ctx.fillStyle = '#0b0e1c';
-  ctx.fillRect(0, 0, W, H);
-  if (reduce) for (let i = 0; i < 30; i++) frame();
-  else requestAnimationFrame(frame);
-
-  return {
-    setSpeaker(a) {
-      speaker = a;
-      if (reduce) frame();
-    },
-    pulse() {
-      energy = Math.min(1, energy + 0.08);
-    },
-  };
-})();
-
 boot().catch((e) => {
   console.error(e);
-  $('#status').textContent = 'Could not reach the council. Refresh to try again.';
+  $('#specPhase').textContent = 'Could not reach the council';
 });

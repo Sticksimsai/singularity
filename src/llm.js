@@ -1,38 +1,35 @@
-// Minimal streaming client for the Claude Messages API (no SDK dependency).
-const API_BASE = process.env.COUNCIL_API_BASE || 'https://api.anthropic.com';
-const API_KEY = process.env.ANTHROPIC_API_KEY;
+// Streaming client for OpenRouter's Chat Completions API (no SDK dependency).
+// Streams three things to the page: the model's working (reasoning), its words, and the pages it read.
+const OR_BASE = process.env.OPENROUTER_BASE || 'https://openrouter.ai/api/v1';
+const API_KEY = process.env.OPENROUTER_API_KEY;
+const WEB_ENGINE = process.env.WEB_ENGINE || 'exa';
+const SITE_URL = process.env.SITE_URL || 'https://github.com/Sticksimsai/singularity';
 
 export const hasKey = () => Boolean(API_KEY);
 
 /**
- * Stream one model turn.
- * handlers: onText(delta), onSearch(query), onSource({url,title}), signal
- * Returns { text, sources, usage, searches }
+ * handlers: onText(delta), onReasoning(delta), onPage({url,title,snippet})
+ * Returns { text, reasoning, pages, usage: {input, output, cost} }
  */
-export async function streamTurn({ model, system, messages, maxTokens, web, handlers = {}, signal }) {
+export async function streamTurn({ model, system, messages, maxTokens, reasoning, web, handlers = {}, signal }) {
+  const reasoningBudget = reasoning?.max_tokens || (reasoning ? 1200 : 0);
   const body = {
     model,
-    max_tokens: maxTokens,
-    system,
-    messages,
     stream: true,
+    max_tokens: maxTokens + reasoningBudget,
+    messages: [{ role: 'system', content: system }, ...messages],
+    usage: { include: true },
   };
-  if (web) {
-    body.tools = [
-      {
-        type: 'web_search_20250305',
-        name: 'web_search',
-        max_uses: Number(process.env.SEARCHES_PER_SCOUT || 4),
-      },
-    ];
-  }
+  if (reasoning) body.reasoning = reasoning;
+  if (web > 0) body.plugins = [{ id: 'web', engine: WEB_ENGINE, max_results: web }];
 
-  const res = await fetch(`${API_BASE}/v1/messages`, {
+  const res = await fetch(`${OR_BASE}/chat/completions`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-api-key': API_KEY,
-      'anthropic-version': '2023-06-01',
+      authorization: `Bearer ${API_KEY}`,
+      'HTTP-Referer': SITE_URL,
+      'X-Title': 'Singularity',
     },
     body: JSON.stringify(body),
     signal,
@@ -40,22 +37,23 @@ export async function streamTurn({ model, system, messages, maxTokens, web, hand
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    const err = new Error(`API ${res.status}: ${errText.slice(0, 400)}`);
+    const err = new Error(`OpenRouter ${res.status}: ${errText.slice(0, 400)}`);
     err.status = res.status;
     throw err;
   }
 
-  const blocks = {}; // index -> {type, json}
   let text = '';
-  const sources = new Map();
-  const usage = { input: 0, output: 0 };
-  let searches = 0;
+  let reasoningText = '';
+  const pages = new Map();
+  const usage = { input: 0, output: 0, cost: 0 };
+  let usedReasoningField = false;
 
-  const addSource = (url, title) => {
-    if (!url || sources.has(url)) return;
-    const s = { url, title: title || url };
-    sources.set(url, s);
-    handlers.onSource?.(s);
+  const addPage = (c) => {
+    const u = c?.url_citation || c;
+    if (!u?.url || pages.has(u.url)) return;
+    const p = { url: u.url, title: u.title || u.url, snippet: (u.content || '').slice(0, 280) };
+    pages.set(u.url, p);
+    handlers.onPage?.(p);
   };
 
   const decoder = new TextDecoder();
@@ -63,66 +61,56 @@ export async function streamTurn({ model, system, messages, maxTokens, web, hand
   for await (const chunk of res.body) {
     buf += decoder.decode(chunk, { stream: true });
     let idx;
-    while ((idx = buf.indexOf('\n\n')) !== -1) {
-      const raw = buf.slice(0, idx);
-      buf = buf.slice(idx + 2);
-      const dataLine = raw.split('\n').find((l) => l.startsWith('data:'));
-      if (!dataLine) continue;
+    while ((idx = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith('data:')) continue; // skips ": OPENROUTER PROCESSING" keep-alives
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') continue;
       let ev;
       try {
-        ev = JSON.parse(dataLine.slice(5).trim());
+        ev = JSON.parse(data);
       } catch {
         continue;
       }
-      switch (ev.type) {
-        case 'message_start':
-          usage.input += ev.message?.usage?.input_tokens || 0;
-          usage.output += ev.message?.usage?.output_tokens || 0;
-          break;
-        case 'content_block_start': {
-          const b = ev.content_block;
-          blocks[ev.index] = { type: b.type, json: '' };
-          if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
-            for (const r of b.content) if (r.type === 'web_search_result') addSource(r.url, r.title);
+      if (ev.error) {
+        const err = new Error(`OpenRouter stream error: ${ev.error.message || JSON.stringify(ev.error)}`);
+        err.status = ev.error.code;
+        throw err;
+      }
+      const choice = ev.choices?.[0];
+      const d = choice?.delta || choice?.message || {};
+
+      if (typeof d.reasoning === 'string' && d.reasoning) {
+        usedReasoningField = true;
+        reasoningText += d.reasoning;
+        handlers.onReasoning?.(d.reasoning);
+      } else if (!usedReasoningField && Array.isArray(d.reasoning_details)) {
+        for (const r of d.reasoning_details) {
+          const t = r.text || r.summary || '';
+          if (t) {
+            reasoningText += t;
+            handlers.onReasoning?.(t);
           }
-          if (b.type === 'text' && Array.isArray(b.citations)) {
-            for (const c of b.citations) addSource(c.url, c.title);
-          }
-          break;
         }
-        case 'content_block_delta': {
-          const d = ev.delta;
-          if (d.type === 'text_delta') {
-            text += d.text;
-            handlers.onText?.(d.text);
-          } else if (d.type === 'input_json_delta') {
-            if (blocks[ev.index]) blocks[ev.index].json += d.partial_json;
-          } else if (d.type === 'citations_delta' && d.citation) {
-            addSource(d.citation.url, d.citation.title);
-          }
-          break;
-        }
-        case 'content_block_stop': {
-          const b = blocks[ev.index];
-          if (b?.type === 'server_tool_use') {
-            searches++;
-            try {
-              const q = JSON.parse(b.json || '{}').query;
-              if (q) handlers.onSearch?.(q);
-            } catch {}
-          }
-          break;
-        }
-        case 'message_delta':
-          usage.output = ev.usage?.output_tokens ?? usage.output;
-          if (ev.usage?.input_tokens) usage.input = ev.usage.input_tokens;
-          if (ev.usage?.server_tool_use?.web_search_requests != null) searches = ev.usage.server_tool_use.web_search_requests;
-          break;
-        case 'error':
-          throw new Error(`API stream error: ${ev.error?.message || 'unknown'}`);
+      }
+      if (typeof d.content === 'string' && d.content) {
+        text += d.content;
+        handlers.onText?.(d.content);
+      }
+      for (const a of d.annotations || []) addPage(a);
+      for (const a of choice?.message?.annotations || []) addPage(a);
+
+      if (ev.usage) {
+        usage.input = ev.usage.prompt_tokens || usage.input;
+        usage.output = ev.usage.completion_tokens || usage.output;
+        if (typeof ev.usage.cost === 'number') usage.cost = ev.usage.cost;
       }
     }
   }
 
-  return { text: text.trim(), sources: [...sources.values()], usage, searches };
+  // Some models write markdown citation links instead of annotations: catch those too.
+  for (const m of text.matchAll(/\]\((https?:\/\/[^\s)]+)\)/g)) addPage({ url: m[1], title: m[1] });
+
+  return { text: text.trim(), reasoning: reasoningText.trim(), pages: [...pages.values()], usage };
 }
