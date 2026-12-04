@@ -41,7 +41,7 @@ export const AGENTS = {
     vendor: 'OpenAI',
     role: 'Builder',
     color: '#74d1a8',
-    match: { prefix: 'openai/', include: /gpt/i, exclude: /(mini|nano|audio|image|realtime|search|oss|codex|chat|instruct|turbo|3\.5|4o)/i },
+    match: { prefix: 'openai/', include: /gpt/i, exclude: /(mini|nano|pro|audio|image|realtime|search|oss|codex|chat|instruct|turbo|3\.5|4o)/i },
     fallback: 'openai/gpt-5',
     reasoning: { effort: 'low' },
     web: 3,
