@@ -2,6 +2,7 @@ services:
   - type: web
     name: singularity
     runtime: node
+    region: frankfurt
     plan: starter # must be always-on: free instances sleep and the council would stop talking
     buildCommand: echo "no build step"
     startCommand: node server.js
