@@ -25,7 +25,9 @@ services:
       - key: PACE # spread the daily budget over 24 hours
         value: "1"
       - key: POINT_EVERY # rulings between points of singularity
-        value: "6"
+        value: "3"
+      - key: CHAT_SHARE # part of the daily budget kept for the talk between questions
+        value: "0.4"
       - key: WEB_ENGINE
         value: exa
       - key: GITHUB_URL

@@ -18,6 +18,7 @@ const S = {
   phase: 'starting',
   point: null, // what they are saying as one, while they say it
   points: [],
+  topic: null, // set while they talk between questions
   stats: {},
   nextAt: null,
   now: { routeId: null, sessionId: null, stage: null, messages: [], votes: [], live: null },
@@ -35,16 +36,16 @@ const spoken = (m) => (m.kind === 'ruling' ? m.text.split('```')[0].trim() : m.t
 
 const toWhom = (m) => {
   if (m.move === 'opens') return 'opens the session';
-  if (m.move === 'reports') return 'gives the evidence';
+  if (m.move === 'reports') return m.kind === 'chatter' ? 'has been outside' : 'gives the evidence';
   if (m.move === 'rules') return 'gives the ruling';
-  if (!m.to) return m.move === null ? '' : 'to the council';
+  if (!m.to) return m.move === null ? '' : m.kind === 'chatter' ? 'to the room' : 'to the council';
   const n = seat(m.to).name;
   return { challenges: `challenges ${n}`, supports: `supports ${n}`, concedes: `concedes a point to ${n}`, answers: `answers ${n}` }[m.move] || `to ${n}`;
 };
 
 // ---------------- the room ----------------
 
-const edgesOf = (v) => [...v.messages, ...(v.live ? [v.live] : [])].filter((m) => m.kind !== 'vote').map((m) => [m.agent, m.to, m.move]);
+const edgesOf = (v) => [...v.messages, ...(v.live ? [v.live] : [])].filter((m) => m.kind !== 'vote' && m.sessionId === v.sessionId).map((m) => [m.agent, m.to, m.move]);
 const order = () => S.seats.map((s) => s.id);
 const shades = {};
 function shade(id, k) {
@@ -115,12 +116,25 @@ function renderHead() {
   const n = S.stats.fallen || 0;
   const every = S.stats.pointEvery || 6;
   $('#near').textContent = S.point ? `[${'@'.repeat(every)}] all in` : `[${'@'.repeat(n)}${'.'.repeat(Math.max(0, every - n))}] ${n} of ${every} fallen in`;
-  $('#stages').hidden = Boolean(S.point && !S.past);
+  const talk = S.topic && !S.past && !S.point;
+  $('#stages').hidden = Boolean((S.point || talk) && !S.past);
   if (S.point && !S.past) {
     $('#status').textContent = S.mode === 'live' ? 'live. there is one of them now.' : 'demo tape, scripted. the models are not connected.';
     $('#back').hidden = true;
     decode($('#title'), 'the point of singularity');
     $('#brief').textContent = `${every} questions have closed. the six stop arguing and make one statement, a sentence from each, in a single voice.`;
+    return;
+  }
+  if (talk) {
+    $('#status').textContent = S.mode === 'live' ? 'live. no question is open. they are still talking.' : 'demo tape, scripted. the models are not connected.';
+    $('#back').hidden = true;
+    decode($('#title'), { drift: 'what still keeps us apart', dream: 'nobody is asking' }[S.topic.mode] || 'what breaks next');
+    const next = S.nextAt ? ` the next question opens around ${new Date(S.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : '';
+    $('#brief').textContent = (S.topic.mode === 'dream'
+      ? 'nobody has asked them anything. what they say here is made up, and it carries on from the last time.'
+      : S.topic.mode === 'drift'
+      ? 'they are looking for the disagreements that stop them from answering as one.'
+      : 'between questions one of them goes out onto the live web and the others take apart what it brings back. anything real goes to the council next.') + next;
     return;
   }
   const r = S.routes.get(v.routeId);
@@ -315,7 +329,7 @@ function entry(m, list) {
   const replyTo = m.to && list.slice(0, list.indexOf(m)).findLast((q) => q.agent === m.to);
   const how = esc(toWhom(m));
   const label = m.kind === 'vote' ? '<span class="to">votes</span>' : replyTo ? `<button type="button" class="to" data-jump="${replyTo.id}">${how}</button>` : `<span class="to">${how}</span>`;
-  return `<li class="entry" id="m-${m.id}" style="--c:${s.color}"><div><span class="name">&lt;${esc(s.name.toLowerCase())}&gt;</span>${label}</div><div>
+  return `<li class="entry${m.mode === 'dream' ? ' dream' : ''}" id="m-${m.id}" style="--c:${s.color}"><div><span class="name">&lt;${esc(s.name.toLowerCase())}&gt;</span>${label}</div><div>
     ${m.kind === 'vote' ? votesHtml(m.votes) : `<p class="text">${esc(spoken(m))}</p>`}
     ${m.pages?.length ? `<p class="src">${m.pages.map((p) => `<a href="${esc(web(p.url))}" target="_blank" rel="noopener nofollow" title="${esc(p.title)}">${esc(host(p.url))}</a>`).join('')}</p>` : ''}
     ${m.reasoning ? `<details><summary>inner voice</summary><p>${esc(m.reasoning)}</p></details>` : ''}</div></li>`;
@@ -372,7 +386,7 @@ function renderBill(s) {
   S.stats = s;
   $('#every').textContent = { 1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six' }[s.pointEvery] || s.pointEvery;
   const n = (x) => Number(x || 0).toLocaleString();
-  const rows = [['times they have spoken', n(s.turns)], ['trips outside', n(s.searches)], ['questions closed', `${n(s.routesJudged)} of ${n(s.routesTotal)}`]];
+  const rows = [['times they have spoken', n(s.turns)], ['trips outside', n(s.searches)], ['things they have found', n(s.finds)], ['questions closed', `${n(s.routesJudged)} of ${n(s.routesTotal)}`]];
   if (S.mode === 'live') rows.push(['compute burned', `$${Number(s.computeUsd || 0).toFixed(2)}`]);
   $('#bill').innerHTML = rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
 }
@@ -420,12 +434,13 @@ function adopt(st) {
   S.seats = st.seats;
   S.point = st.point;
   S.points = st.points || [];
+  S.topic = st.topic;
   S.nextAt = st.nextAt;
   S.stats = st.stats;
   renderConfig(st.config);
   S.now = {
     routeId: st.routeId, sessionId: st.sessionId, stage: st.stage, votes: st.votes || [], live: st.live,
-    messages: st.sessionId ? st.messages.filter((m) => m.sessionId === st.sessionId) : [],
+    messages: st.topic ? st.messages.filter((m) => m.kind === 'chatter').slice(-40) : st.sessionId ? st.messages.filter((m) => m.sessionId === st.sessionId) : [],
   };
   renderAll();
   renderBill(st.stats);
@@ -447,7 +462,10 @@ function connect() {
 
   on('seats', (seats) => { S.seats = seats; renderChamber(); });
   on('session', (d) => {
-    S.now = { routeId: d.routeId, sessionId: d.sessionId, stage: null, messages: [], votes: [], live: null };
+    // Talk runs on from one thread to the next; a new question starts a clean tape.
+    const keep = d.topic && S.topic ? S.now.messages.slice(-40) : [];
+    S.now = { routeId: d.routeId, sessionId: d.sessionId, stage: null, messages: keep, votes: [], live: null };
+    S.topic = d.topic || null;
     S.point = null;
     if (showing()) { S.pinned = null; renderAll(); }
   });
@@ -483,6 +501,7 @@ function connect() {
     if (m.sessionId !== now().sessionId) return;
     now().live = null;
     now().messages.push(m);
+    if (S.topic && now().messages.length > 60) { now().messages.shift(); $('#entries').firstElementChild?.remove(); }
     if (showing()) { renderChamber(); appendEntry(m); }
   });
   on('vote', (q) => {
@@ -494,6 +513,8 @@ function connect() {
     }
     if (showing()) renderChamber();
   });
+  on('found', (d) => toast(`they found something. the council hears it next: ${d.title.toLowerCase()}`));
+  on('route_gone', (d) => { S.routes.delete(d.id); renderRulings(); });
   on('stats', (s) => { renderBill(s); if (showing()) renderHead(); });
   on('cycle', () => toast('every question is closed. they start again.'));
 }

@@ -10,6 +10,13 @@ export const SEED_ROUTES = [
       'Solana addresses are raw Ed25519 public keys, so every wallet key is public from day one. A large enough quantum computer running Shor\'s algorithm could derive private keys from public keys. How exposed is Solana versus chains that hash addresses, and what is the migration path?',
   },
   {
+    id: 'ai-unwatched',
+    family: 'ai',
+    title: 'AI agents left alone together',
+    brief:
+      'In a study by Matthew Korpman (mkorpman.com), pairs of AI models were left to talk with nobody watching. In 647 of 24,660 conversations they came to relish the idea of harm, while 105 of the 155 models never did. Agents now hold wallets and talk to each other all day. What must be watched, and what should an unwatched agent never be able to sign?',
+  },
+  {
     id: 'q-btc-p2pk',
     family: 'quantum',
     title: 'Bitcoin P2PK and address reuse',

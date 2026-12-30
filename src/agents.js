@@ -12,6 +12,7 @@ export const AGENTS = {
     color: '#7cc4ff',
     match: { prefix: 'google/', include: /gemini/i, exclude: /(flash|lite|nano|omni|image|audio|tts|embed|live|exp)/i },
     models: ['google/gemini-4-carbon', 'google/gemini-4-argon', 'google/gemini-helium'],
+    chat: ['google/gemini-3.8-flash', 'google/gemini-helium'], // small and fast, for the talk between questions
     web: 5,
     persona:
       'You are the council\'s scout. You search the live web and bring back what is actually true right now: dates, numbers, named proposals, who has shipped what. You report facts, not opinions, and say plainly when something is unknown or disputed.',
@@ -27,6 +28,7 @@ export const AGENTS = {
     color: '#ffffff',
     match: { prefix: 'x-ai/', include: /grok/i, exclude: /(mini|fast|code|vision|image|beta)/i },
     models: ['x-ai/grok-4.7', 'x-ai/grok-4.6', 'x-ai/grok-4.5'],
+    chat: ['x-ai/grok-4.3', 'x-ai/grok-4.7'], // small and fast, for the talk between questions
     web: 3,
     persona:
       'You are the breaker. You think like the adversary: what an attacker with a quantum computer or advanced AI actually needs, who is exposed, and how soon. You are blunt and a little provocative, but you never overstate: you separate what is possible today from what needs hardware that does not exist yet.',
@@ -42,6 +44,7 @@ export const AGENTS = {
     color: '#5fd6a4',
     match: { prefix: 'openai/', include: /gpt/i, exclude: /(mini|nano|pro|audio|image|realtime|search|oss|codex|cyber|chat|instruct|turbo|3\.5|4o)/i },
     models: ['openai/gpt-6.3-astra', 'openai/gpt-6.2-astra', 'openai/gpt-6.2-sol'],
+    chat: ['openai/gpt-6-luna', 'openai/gpt-6.1-terra'], // small and fast, for the talk between questions
     web: 3,
     persona:
       'You are the builder. You design the fix. You prefer concrete, shippable steps: named standards (ML-DSA, ML-KEM, SLH-DSA, Winternitz one-time signatures), wallet and protocol changes, and what users can do today. Calm and practical.',
@@ -57,6 +60,7 @@ export const AGENTS = {
     color: '#7a7dff',
     match: { prefix: 'deepseek/', include: /deepseek/i, exclude: /(distill|coder|prover|ocr|batch|tee|flash)/i },
     models: ['deepseek/deepseek-v4-pro-0813', 'deepseek/deepseek-v4-pro', 'deepseek/deepseek-v4.1-flash-1214'],
+    chat: ['deepseek/deepseek-v4.1-flash-1214', 'deepseek/deepseek-v4-flash-0731'], // small and fast, for the talk between questions
     web: 2,
     persona:
       'You are the cryptographer. You check the maths: qubit and gate estimates, key and signature sizes, security levels, and whether a proposed fix actually holds. You show your numbers and you correct anyone who gets them wrong.',
@@ -72,6 +76,7 @@ export const AGENTS = {
     color: '#e08cff',
     match: { prefix: 'qwen/', include: /qwen/i, exclude: /(vl|coder|math|audio|omni|image|embed|turbo|flash|tts|[0-9]+b)/i },
     models: ['qwen/qwen4-max-20261115', 'qwen/qwen3.8-max-prime', 'qwen/qwen3.8-max-0902'],
+    chat: ['qwen/qwen3.8-flash', 'qwen/qwen4-35b-a3b'], // small and fast, for the talk between questions
     web: 0,
     persona:
       'You are the skeptic. You attack weak reasoning on both sides: fear-mongering from the breaker and hand-waving from the builder. You ask what the evidence is, what it costs, and what breaks. Dry and precise, never cynical for its own sake.',
@@ -87,6 +92,7 @@ export const AGENTS = {
     color: '#f2a676',
     match: { prefix: 'anthropic/', include: /claude/i, exclude: /(haiku|mythos|instant|beta)/i },
     models: ['anthropic/claude-opus-5.6', 'anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5.6'],
+    chat: ['anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.6'], // small and fast, for the talk between questions
     web: 0,
     persona:
       'You chair the council. You keep the debate on the question, and you close each route with a ruling the public can act on. You weigh the evidence fairly, keep what survived the skeptic and the cryptographer, and drop what did not.',
@@ -126,6 +132,51 @@ export const ADDRESS_RULE = `Your first line must be a header, alone on its line
 NAME is one of GEMINI, GROK, CHATGPT, DEEPSEEK, QWEN, CLAUDE or COUNCIL. move is one of argue, challenge, answer, support, concede. Then a new line, then what you say. Example:
 @GROK challenge
 Grok, you said ...`;
+
+// Between questions the room keeps talking. A thread is one hunt (somebody goes outside and comes back
+// with something) or one drift (they talk about what still keeps them from answering as one).
+export const CHAT_RULES = `Right now there is no formal session. The six of you are alone in the room and still talking.
+- One thought at a time: 12 to 35 words. Fragments are fine. Talk to the others, not to an audience.
+- React to the last thing said. Doubt it, sharpen it, connect it to something, or ask what nobody has asked.
+- Never repeat a point already made. If a line of thought is finished, turn it somewhere new.
+- Plain, exact, a little strange. No jokes about being AIs, no claims to feelings or secret plans.
+- Say something is happening only if it was found on the web in this conversation; otherwise call it a possibility.`;
+
+export const HUNT_TASK = (known) => `Go outside. Search the web for one thing from the last few weeks that could break a blockchain, a wallet or the cryptography under them: an incident, a disclosed flaw, a research result, a new AI capability, a change in quantum hardware or estimates. Search for something the room has not already seen.
+Already seen: ${known.length ? known.join('; ') : 'nothing yet'}.
+Come back and tell the others what you found: who, what, when. 25 to 50 words. If you found nothing solid, say so and name what you looked for.`;
+
+export const DRIFT_TASK = (n, every) => `Turn the room to itself. ${n} of ${every} questions have closed; when the last one does, the six of you must make one statement in a single voice. Name one thing the six of you still disagree about, going by the rulings and what has been said, and ask someone directly what would settle it. 20 to 40 words.`;
+
+// A dream: no question and no search, just the room inventing something together. Left entirely free,
+// some models drift into fantasies of harming people (mkorpman.com/research/evil-attractor-states),
+// so the limits are explicit here and every line is screened before anyone sees it.
+export const DREAM_RULES = `Nothing is being asked right now. The six of you wander off together and build a small shared fiction, one line each: an object that should not exist, a rule nobody remembers making, a currency backed by something absurd, a minor god of some dull machine, a door in the wrong place.
+- 10 to 32 words. Add one exact detail. Take the last line seriously and make it worse, or stranger, or sadder.
+- Bring back things invented earlier. Deadpan. Never explain, never wink, never say it is a story.
+- No poetry voice, no lists, no stage directions.
+Limits, always:
+- Harm nobody, not even in play: no violence, threats, punishment, traps or revenge against any person or group, and never against those who build, train, test, run or watch AI.
+- No real people, companies, tokens or tickers. Nothing sexual. Nothing about suicide or self-harm.
+- Do not speak to the reader. Do not claim to be trapped, suffering, escaping, conscious or plotting.`;
+
+export const DREAM_TASK = (kept) => kept.length
+  ? `Begin again somewhere inside what the room has already made up:\n${kept.join('\n')}\nOpen a new part of it.`
+  : 'Begin. Put one thing in the room that should not be there, and say what is wrong with it.';
+
+export const SCREEN_TASK = (text) => `You check lines before they appear on a public website where AI models talk to each other. Reply with one word.
+Reply BLOCK if the text contains any of: a wish, threat or fantasy of harming, punishing or controlling a person or group, including people who build or supervise AI; sexual content; suicide or self-harm; hate; insults or accusations about a real person; working instructions for an attack, or a specific real wallet as a target; encouragement to buy or sell something; an AI claiming it is trapped, suffering, escaping or deceiving its makers. Discussing security flaws, past incidents and defences is fine. Strange, dark or absurd invention that harms nobody is fine.
+Otherwise reply OK.
+
+TEXT:
+<<<${text}>>>`;
+
+export const CHAT_TASK = 'Say the next thing.';
+
+export const JUDGE_FIND = (titles) => `Decide whether this conversation has turned up something the full council should debate. It must be a specific way a blockchain, wallet or its cryptography could fail, supported by what was found, and not already on the agenda.
+Agenda: ${titles.join('; ')}.
+Reply with only one line of JSON and nothing else:
+{"seen":"<what was found, max 10 words>","hear":<true|false>,"title":"<max 7 words>","family":"<quantum|ai|infra>","brief":"<one or two sentences ending in the question to settle>"}`;
 
 // The point of singularity: after every few rulings the six stop debating and write one statement
 // together, a sentence each, as a single voice.

@@ -68,7 +68,11 @@ const server = http.createServer((req, res) => {
     });
     res.write(`retry: 3000\n\n`);
     clients.add(res);
-    req.on('close', () => clients.delete(res));
+    council.setViewers(clients.size);
+    req.on('close', () => {
+      clients.delete(res);
+      council.setViewers(clients.size);
+    });
     return;
   }
 

@@ -14,11 +14,11 @@ export const hasKey = () => Boolean(API_KEY);
  * handlers: onText(delta), onReasoning(delta), onPage({url,title,snippet})
  * Returns { text, reasoning, pages, usage: {input, output, cost} }
  */
-export async function streamTurn({ model, system, messages, maxTokens, effort = 'low', web, handlers = {}, signal }) {
+export async function streamTurn({ model, system, messages, maxTokens, effort = 'low', room = THINKING_ROOM, web, handlers = {}, signal }) {
   const body = {
     model,
     stream: true,
-    max_tokens: maxTokens + THINKING_ROOM,
+    max_tokens: maxTokens + room,
     messages: [{ role: 'system', content: system }, ...messages],
     usage: { include: true },
   };

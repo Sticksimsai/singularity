@@ -18,7 +18,9 @@ export async function resolveSeats() {
   const listed = new Set(list.map((m) => m.id));
 
   const seats = {};
+  const chat = {};
   for (const a of Object.values(AGENTS)) {
+    const small = list.length ? a.chat.filter((id) => listed.has(id)) : a.chat;
     const preferred = list.length ? a.models.filter((id) => listed.has(id)) : a.models;
     const others = list
       .filter((m) => m.id.startsWith(a.match.prefix) && !m.id.includes(':') && a.match.include.test(m.id) && !a.match.exclude.test(m.id))
@@ -28,7 +30,8 @@ export async function resolveSeats() {
     const pinned = process.env[`SEAT_${a.id}_MODEL`];
     const all = [...new Set([...(pinned ? [pinned] : []), ...preferred, ...others.slice(0, 2)])];
     seats[a.id] = all.length ? all : a.models;
+    chat[a.id] = [...new Set([...(process.env[`CHAT_${a.id}_MODEL`] ? [process.env[`CHAT_${a.id}_MODEL`]] : []), ...(small.length ? small : seats[a.id])])];
   }
-  console.log('[models] seats:', Object.fromEntries(Object.entries(seats).map(([k, v]) => [k, v[0]])));
-  return seats;
+  console.log('[models] seats:', Object.fromEntries(Object.entries(seats).map(([k, v]) => [k, `${v[0]} / ${chat[k][0]}`])));
+  return { seats, chat };
 }

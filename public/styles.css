@@ -121,6 +121,8 @@ button.to:hover { color: var(--ink); text-decoration: underline; text-underline-
 .entry .src { display: flex; flex-wrap: wrap; gap: 0.2rem 1.1rem; margin-top: 0.6rem; font-size: 0.95rem; color: var(--soft); }
 .entry .src a { text-underline-offset: 0.2em; text-decoration-color: var(--quiet); }
 .entry .votes { max-width: 68ch; margin-top: 0; }
+.entry.dream .text { color: var(--soft); }
+.entry.dream .to::after { content: ' (dream)'; }
 .entry.lit { animation: lit 1.8s; }
 @keyframes lit { 0%, 40% { background: #16181e; } }
 summary { cursor: pointer; }
