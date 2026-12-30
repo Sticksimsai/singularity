@@ -22,6 +22,10 @@ services:
         value: "500"
       - key: DAILY_SEARCH_CAP
         value: "300"
+      - key: PACE # spread the daily budget over 24 hours
+        value: "1"
+      - key: POINT_EVERY # rulings between points of singularity
+        value: "6"
       - key: WEB_ENGINE
         value: exa
       - key: GITHUB_URL

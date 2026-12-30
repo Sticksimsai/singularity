@@ -88,9 +88,14 @@ const server = http.createServer((req, res) => {
     const st = store.get();
     const route = st.routes.find((r) => r.id === routeMatch[1]);
     if (!route) return json(res, 404, { error: 'not found' });
-    const messages = st.messages.filter((m) => m.routeId === route.id).slice(-60);
+    // The latest finished session on this route.
+    const all = st.messages.filter((m) => m.routeId === route.id && m.sessionId !== council.live?.sessionId);
+    const last = all.findLast((m) => m.kind === 'ruling')?.sessionId ?? all.at(-1)?.sessionId;
+    const messages = all.filter((m) => m.sessionId === last).slice(-60);
     return json(res, 200, { route, messages });
   }
+
+  if (p === '/api/points') return json(res, 200, [...store.get().points].reverse());
 
   if (p === '/api/verdicts') {
     const st = store.get();
@@ -103,7 +108,7 @@ const server = http.createServer((req, res) => {
 
   // static
   let file = path.join(PUBLIC, decodeURIComponent(p === '/' ? '/index.html' : p));
-  if (!file.startsWith(PUBLIC)) return json(res, 400, { error: 'bad path' });
+  if (!file.startsWith(PUBLIC + path.sep)) return json(res, 400, { error: 'bad path' });
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) file = path.join(PUBLIC, 'index.html');
     const ext = path.extname(file);

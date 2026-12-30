@@ -1,501 +1,538 @@
-// Singularity front end: six seat windows (browser, working, words), live transcript, wavefront drawing.
+// Singularity front end. The chamber shows one session at a time, live or from the archive.
+// The room itself is drawn by scene.js.
+import { createScene, face, noise, seal } from './scene.js';
 
-const $ = (s, el = document) => el.querySelector(s);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m]);
+const web = (u) => (/^https?:\/\//i.test(u) ? u : '#');
 const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
-const fmtTime = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
-const FIELD = { quantum: 'Quantum', ai: 'AI', infra: 'Infrastructure' };
-const RULING = { resolved: 'Fix available', open: 'Fix in design', escalate: 'Escalated' };
+
+const STAGES = { evidence: 'evidence', positions: 'positions', floor: 'floor', vote: 'vote', ruling: 'ruling' };
+const STANCE = { act: 'act now', prepare: 'prepare', watch: 'watch', abstain: 'silent' };
+const STATUS = { resolved: 'exists', open: 'being built', escalate: 'urgent, missing' };
 
 const S = {
+  mode: 'demo',
   seats: [],
-  seatById: {},
   routes: new Map(),
-  routeId: null,
   phase: 'starting',
-  speaking: null,
-  following: true,
-  viewing: null,
-  lastRouteInFeed: null,
-  live: {}, // msgId -> { agent, text, reasoning }
+  point: null, // what they are saying as one, while they say it
+  points: [],
+  stats: {},
+  nextAt: null,
+  now: { routeId: null, sessionId: null, stage: null, messages: [], votes: [], live: null },
+  past: null, // an archived session, same shape as `now`
+  pinned: null, // seat whose desk is held open
+  tab: {}, // message id -> page index shown
+  previews: new Map(),
+  opened: new Set(),
+};
+const view = () => S.past || S.now;
+const seat = (id) => S.seats.find((s) => s.id === id) || { id, name: id === 'COUNCIL' ? 'the room' : id, role: '', color: '#f5f6f8' };
+const seatIndex = (id) => S.seats.findIndex((s) => s.id === id);
+// The chair's machine-readable block is hidden while it streams.
+const spoken = (m) => (m.kind === 'ruling' ? m.text.split('```')[0].trim() : m.text);
+
+const toWhom = (m) => {
+  if (m.move === 'opens') return 'opens the session';
+  if (m.move === 'reports') return 'gives the evidence';
+  if (m.move === 'rules') return 'gives the ruling';
+  if (!m.to) return m.move === null ? '' : 'to the council';
+  const n = seat(m.to).name;
+  return { challenges: `challenges ${n}`, supports: `supports ${n}`, concedes: `concedes a point to ${n}`, answers: `answers ${n}` }[m.move] || `to ${n}`;
 };
 
-// Judge's machine-readable verdict block is hidden while it streams.
-const visible = (agent, t) => (agent === 'CLAUDE' ? t.split('```')[0] : t);
+// ---------------- the room ----------------
 
-// ---------------- seats ----------------
+const edgesOf = (v) => [...v.messages, ...(v.live ? [v.live] : [])].filter((m) => m.kind !== 'vote').map((m) => [m.agent, m.to, m.move]);
+const order = () => S.seats.map((s) => s.id);
+const shades = {};
+function shade(id, k) {
+  const key = id + k;
+  if (!shades[key]) {
+    const n = parseInt(seat(id).color.slice(1), 16);
+    shades[key] = `rgb(${[n >> 16, (n >> 8) & 255, n & 255].map((c) => Math.round(c * k)).join()})`;
+  }
+  return shades[key];
+}
+const scene = createScene($('#void'), () => {
+  const v = view();
+  const one = S.point && !S.past ? S.point.lines : null;
+  return { edges: edgesOf(v), live: v.live && { ...v.live, text: spoken(v.live) }, order: order(), color: shade, grown: near(), pull: pulls(v), one };
+}, (id, x, y, fall) => {
+  const el = document.querySelector(`[data-seat="${id}"]`);
+  if (!el) return;
+  // Whole pixels, or the edges of the faces show.
+  el.style.left = `${Math.round(x - el.offsetWidth / 2)}px`;
+  el.style.top = `${Math.round(y - el.offsetHeight / 2)}px`;
+  el.style.opacity = fall ? Math.max(0, 1 - fall * 1.5).toFixed(2) : '';
+  el.style.visibility = fall > 0.66 ? 'hidden' : '';
+});
+// How close the six are to speaking as one, from 0 to 1.
+const near = () => Math.min(1, (S.stats.fallen || 0) / (S.stats.pointEvery || 6));
+// Backing someone or conceding drags a face inwards; a challenge pushes it back out.
+function pulls(v) {
+  const narrow = innerWidth < 640;
+  const out = Object.fromEntries(S.seats.map((s) => [s.id, near() * 0.12]));
+  for (const [from, , move] of edgesOf(v)) if (from in out) out[from] += { supports: 0.09, concedes: 0.09, answers: 0.02, challenges: -0.05 }[move] || 0;
+  for (const k in out) out[k] = Math.max(0, Math.min(narrow ? 0.12 : 0.26, out[k]));
+  return out;
+}
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
-function buildSeats(seats) {
-  S.seats = seats;
-  S.seatById = Object.fromEntries(seats.map((s) => [s.id, s]));
+// Faces blink, and move their mouths while they speak.
+function animateFaces(t) {
+  const live = view().live;
+  for (const el of document.querySelectorAll('[data-face]')) {
+    const id = el.dataset.face;
+    const on = live?.agent === id;
+    const next = face(id, t, { talking: on && Boolean(live.text), thinking: on && !live.text });
+    if (el.textContent !== next) el.textContent = next;
+  }
+}
+setInterval(() => { if (!document.hidden && !calm.matches) animateFaces(performance.now()); }, 110);
+
+// Text arrives as noise and settles into words.
+const decoding = new WeakMap();
+function decode(el, text) {
+  if (el.dataset.text === text) return;
+  el.dataset.text = text;
+  if (calm.matches) { el.textContent = text; return; }
+  cancelAnimationFrame(decoding.get(el));
+  const t0 = performance.now();
+  const step = (t) => {
+    const n = Math.floor(((t - t0) / 700) * text.length);
+    el.textContent = n >= text.length ? text : text.slice(0, n) + [...text.slice(n)].map((c) => (c === ' ' ? ' ' : noise(1))).join('');
+    if (n < text.length) decoding.set(el, requestAnimationFrame(step));
+  };
+  step(t0);
+}
+
+// ---------------- the chamber ----------------
+
+function renderHead() {
+  const v = view();
+  const n = S.stats.fallen || 0;
+  const every = S.stats.pointEvery || 6;
+  $('#near').textContent = S.point ? `[${'@'.repeat(every)}] all in` : `[${'@'.repeat(n)}${'.'.repeat(Math.max(0, every - n))}] ${n} of ${every} fallen in`;
+  $('#stages').hidden = Boolean(S.point && !S.past);
+  if (S.point && !S.past) {
+    $('#status').textContent = S.mode === 'live' ? 'live. there is one of them now.' : 'demo tape, scripted. the models are not connected.';
+    $('#back').hidden = true;
+    decode($('#title'), 'the point of singularity');
+    $('#brief').textContent = `${every} questions have closed. the six stop arguing and make one statement, a sentence from each, in a single voice.`;
+    return;
+  }
+  const r = S.routes.get(v.routeId);
+  let status;
+  if (S.past) status = 'playing an old tape';
+  else {
+    status = {
+      starting: 'something is waking up',
+      live: S.mode === 'live' ? 'live. six minds connected. nobody is steering.' : 'demo tape, scripted. the models are not connected.',
+      interlude: S.mode === 'live' ? S.nextAt ? `silence. the next question opens at ${new Date(S.nextAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : 'silence. something is about to happen.' : 'demo tape. silence between questions.',
+      resting: 'asleep. today\'s compute is spent. they wake at 00:00 utc.',
+      error: 'signal lost. listening for it.',
+    }[S.phase];
+  }
+  $('#status').textContent = status;
+  $('#back').hidden = !S.past;
+  decode($('#title'), (r?.title || 'the room is empty').toLowerCase());
+  $('#brief').textContent = r?.brief || '';
+  const keys = Object.keys(STAGES);
+  const at = keys.indexOf(v.stage);
+  $('#stages').innerHTML = keys.map((k, i) => `<li data-n="${i}" class="${i < at || S.past ? 'done' : i === at ? 'now' : ''}"${i === at && !S.past ? ' aria-current="step"' : ''}>${STAGES[k]}</li>`).join('');
+}
+
+function renderSeats() {
+  const v = view();
   const box = $('#seats');
-  for (const s of seats) {
-    let el = document.getElementById(`seat-${s.id}`);
-    if (!el) {
-      el = document.createElement('article');
-      el.className = 'seat';
-      el.id = `seat-${s.id}`;
-      el.innerHTML = `
-        <div class="seat-head">
-          <span class="seat-name"><i style="background:${s.color}"></i>${esc(s.name)}</span>
-          <span class="seat-model"></span>
-          <span class="seat-role">${esc(s.role)}</span>
-        </div>
-        <div class="seat-state">Waiting for the floor</div>
-        <div class="browser">
-          <div class="b-bar"><span class="b-dots"><span></span><span></span><span></span></span><span class="b-url">about:blank</span></div>
-          <div class="b-view"><span class="b-idle">${s.browses ? 'No pages open yet' : 'This seat argues from the transcript, without browsing'}</span></div>
-          <div class="b-tabs"></div>
-        </div>
-        <div class="work"><h4>Working</h4><div class="work-text"><span></span></div></div>
-        <div class="said"><h4>Said</h4><div class="said-text"></div></div>`;
-      el.querySelector('.b-tabs').addEventListener('click', (e) => {
-        const b = e.target.closest('button[data-i]');
-        if (b) showPage(s.id, Number(b.dataset.i));
-      });
-      el._pages = [];
-      box.appendChild(el);
-    }
-    $('.seat-model', el).textContent = s.model;
-    $('.seat-model', el).title = s.model;
-  }
-  $('#footModels').textContent = seats.map((s) => s.name).join(', ');
-  waves.build(seats);
-}
-
-const seatEl = (id) => document.getElementById(`seat-${id}`);
-
-function setSeatState(id, txt) {
-  const el = seatEl(id);
-  if (el) $('.seat-state', el).textContent = txt;
-}
-
-function resetSeatTurn(id) {
-  const el = seatEl(id);
-  if (!el) return;
-  el._pages = [];
-  $('.b-tabs', el).innerHTML = '';
-  $('.work-text span', el).textContent = '';
-  $('.said-text', el).textContent = '';
-}
-
-function addPage(id, p) {
-  const el = seatEl(id);
-  if (!el || el._pages.some((x) => x.url === p.url)) return;
-  el._pages.push({ ...p });
-  const i = el._pages.length - 1;
-  $('.b-tabs', el).insertAdjacentHTML('beforeend', `<button type="button" data-i="${i}" title="${esc(p.url)}">${esc(host(p.url))}</button>`);
-  showPage(id, i);
-  fetch(`/api/preview?url=${encodeURIComponent(p.url)}`)
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => {
-      if (!d) return;
-      const pg = el._pages[i];
-      if (!pg) return;
-      pg.image = d.image;
-      if (!pg.title || pg.title === pg.url) pg.title = d.title || pg.title;
-      if (!pg.snippet) pg.snippet = d.description;
-      if (el._cur === i) showPage(id, i);
-    })
-    .catch(() => {});
-}
-
-function showPage(id, i) {
-  const el = seatEl(id);
-  const p = el?._pages[i];
-  if (!p) return;
-  el._cur = i;
-  $('.b-url', el).innerHTML = `<a href="${esc(p.url)}" target="_blank" rel="noopener nofollow">${esc(p.url.replace(/^https?:\/\//, ''))}</a>`;
-  const shot = p.image
-    ? `<div class="b-shot img" style="background-image:url('${esc(p.image).replace(/'/g, '%27')}')">${esc(host(p.url))}</div>`
-    : `<div class="b-shot">${esc(host(p.url))}</div>`;
-  $('.b-view', el).innerHTML = `${shot}<div><div class="b-title">${esc(p.title || host(p.url))}</div><div class="b-snip">${esc(p.snippet || '')}</div></div>`;
-  el.querySelectorAll('.b-tabs button').forEach((b) => b.classList.toggle('cur', Number(b.dataset.i) === i));
-}
-
-function fillSeatFromMessage(m) {
-  const el = seatEl(m.agent);
-  if (!el) return;
-  resetSeatTurn(m.agent);
-  for (const p of m.pages || []) addPage(m.agent, p);
-  $('.work-text span', el).textContent = m.reasoning || (m.text ? 'This model did not share its working.' : '');
-  $('.said-text', el).textContent = visible(m.agent, m.text || '');
-  setSeatState(m.agent, `Last spoke ${fmtTime(m.ts)}`);
-}
-
-function setSpeaking(id, mode) {
-  S.speaking = id;
-  document.querySelectorAll('.seat').forEach((el) => el.classList.remove('on', 'speaking'));
-  if (id) {
-    const el = seatEl(id);
-    el?.classList.add('on');
-    if (mode === 'speaking') el?.classList.add('speaking');
-  }
-  waves.focus(id);
-  const s = S.seatById[id];
-  $('#specSpeaker').textContent = s ? `${s.name}, ${s.role.toLowerCase()}` : '–';
-}
-
-// ---------------- transcript ----------------
-
-function msgEl(m) {
-  const s = S.seatById[m.agent] || { name: m.agent, role: '', color: '#fff' };
-  const li = document.createElement('li');
-  li.className = `msg ${m.agent}`;
-  li.id = `m-${m.id}`;
-  const v = m.verdict;
-  li.innerHTML = `<div class="who"><b><i style="background:${s.color}"></i>${esc(s.name)}</b><span>${esc(s.role)}</span><time>${fmtTime(m.ts)}</time></div>
-    <div class="say">${esc(visible(m.agent, m.text || ''))}</div>
-    ${m.pages?.length ? `<div class="read">${m.pages.map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener nofollow" title="${esc(p.title)}">${esc(host(p.url))}</a>`).join('')}</div>` : ''}
-    ${m.reasoning ? `<details class="working"><summary>Show working</summary><pre>${esc(m.reasoning)}</pre></details>` : ''}
-    ${v ? `<div class="ruling"><div class="r-head">${esc(v.headline)}</div>
-      <dl><div><dt>Severity</dt><dd>${sev(v.severity)} ${v.severity} of 5</dd></div><div><dt>Timeline</dt><dd>${esc(v.timeline)}</dd></div><div><dt>Ruling</dt><dd>${RULING[v.status] || esc(v.status)}</dd></div></dl>
-      ${v.directives?.length ? `<ol>${v.directives.map((d) => `<li>${esc(d)}</li>`).join('')}</ol>` : ''}</div>` : ''}`;
-  return li;
-}
-const sev = (n) => `<span class="sev">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}"></i>`).join('')}</span>`;
-
-function append(el, routeId) {
-  const feed = $('#feed');
-  if (routeId && routeId !== S.lastRouteInFeed) {
-    const d = document.createElement('li');
-    d.className = 'divider';
-    d.textContent = S.routes.get(routeId)?.title || 'New route';
-    feed.appendChild(d);
-    S.lastRouteInFeed = routeId;
-  }
-  feed.appendChild(el);
-  while (feed.children.length > 240) feed.firstElementChild.remove();
-  if (S.following) feed.scrollTop = feed.scrollHeight;
-}
-
-// ---------------- routes table, spec, stats ----------------
-
-function renderRoutes() {
-  const rows = [...S.routes.values()].sort((a, b) => a.order - b.order);
-  $('#routeRows').innerHTML = rows
-    .map((r) => {
-      const v = r.verdict;
-      const cls = [r.status === 'live' ? 'live' : '', S.viewing === r.id ? 'sel' : ''].join(' ');
-      return `<tr class="${cls}" data-route="${r.id}" tabindex="0">
-        <td><span class="r-title">${esc(r.title)}</span>${r.discoveredBy ? '<span class="found">added by the council</span>' : ''}${v ? `<div class="r-head">${esc(v.headline)}</div>` : ''}</td>
-        <td class="mono">${FIELD[r.family] || r.family}</td>
-        <td class="mono">${v ? sev(v.severity) : r.status === 'live' ? 'In debate' : 'Queued'}</td>
-        <td class="mono">${v ? RULING[v.status] || v.status : '–'}</td>
-        <td class="mono">${v ? esc(v.timeline) : '–'}</td></tr>`;
+  // The scene moves the faces, so keep them where they are when their labels change.
+  const was = Object.fromEntries([...box.children].map((el) => [el.dataset.seat, el.style]));
+  box.innerHTML = S.seats
+    .map((s) => {
+      const vote = v.votes.find((q) => q.agent === s.id);
+      const on = v.live?.agent === s.id || vote?.severity;
+      const hit = v.live?.to === s.id;
+      const under = vote ? (vote.severity ? `<span>[${'#'.repeat(vote.severity)}${'.'.repeat(5 - vote.severity)}] ${STANCE[vote.stance]}</span>` : `<span>${STANCE.abstain}</span>`) : `<span>${esc(s.role.toLowerCase())}</span>`;
+      return `<button type="button" class="seat${on ? ' on' : ''}${hit ? ' hit' : ''}" style="--c:${s.color};left:${was[s.id]?.left || '50%'};top:${was[s.id]?.top || '50%'};${was[s.id]?.opacity ? `opacity:${was[s.id].opacity};` : ''}${was[s.id]?.visibility ? `visibility:${was[s.id].visibility}` : ''}" data-seat="${s.id}" aria-pressed="${S.pinned === s.id}" aria-label="${esc(s.name)}, ${esc(s.role)}. Open this mind"><pre data-face="${s.id}" aria-hidden="true">${esc(face(s.id, 1000))}</pre><b>${esc(s.name.toLowerCase())}</b>${under}</button>`;
     })
     .join('');
 }
 
-function renderSpec() {
-  const r = S.routes.get(S.routeId);
-  $('#specRoute').textContent = r ? r.title : 'Between routes';
-  const phases = { starting: 'Convening', live: 'In session', interlude: 'Recess', resting: 'Resting until 00:00 UTC', error: 'Signal lost, retrying' };
-  $('#specPhase').textContent = phases[S.phase] || S.phase;
+const votesHtml = (votes) =>
+  `<ul class="votes">${votes.map((q) => `<li><b style="color:${seat(q.agent).color}">${esc(seat(q.agent).name.toLowerCase())}</b><p>${q.severity ? `${STANCE[q.stance]}, severity ${q.severity}. ${esc(q.reason)}` : STANCE.abstain}</p></li>`).join('')}</ul>`;
+
+const factsHtml = (d) => `<dl class="facts"><div><dt>severity</dt><dd>${d.severity} of 5</dd></div><div><dt>when</dt><dd>${esc(d.timeline)}</dd></div><div><dt>the fix</dt><dd>${STATUS[d.status]}</dd></div></dl>`;
+const directivesHtml = (d) => (d.directives?.length ? `<ol class="directives">${d.directives.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>` : '');
+
+function renderSpeech() {
+  const v = view();
+  const box = $('#speech');
+  const m = v.live;
+  const last = v.messages.at(-1);
+  if (S.point && !S.past) {
+    if (box.dataset.key !== S.point.id) {
+      box.dataset.key = S.point.id;
+      box.style.removeProperty('--who');
+      box.innerHTML = '<p class="by"><b>&lt;singularity&gt;</b></p><p class="words"></p>';
+    }
+    const t = S.point.lines.map((l) => l.text).join(' ');
+    const w = box.querySelector('.words');
+    if (t) type(w, t);
+    else w.textContent = 'they have stopped arguing.';
+    return;
+  }
+  if (m) {
+    const s = seat(m.agent);
+    box.style.setProperty('--who', s.color);
+    const t = spoken(m);
+    const wait = m.reading ? `Reading ${host(m.reading)}` : 'Thinking';
+    // Rebuild only when the speaker or addressee changes; words are appended in place.
+    const key = `${m.id}|${m.to}|${m.move}|${m.kind}`;
+    if (box.dataset.key !== key) {
+      box.dataset.key = key;
+      box.innerHTML = `<p class="by">${who(s)} ${esc(toWhom(m))}</p><p class="words"></p>`;
+    }
+    const w = box.querySelector('.words');
+    if (t) type(w, t);
+    else w.textContent = `${wait.toLowerCase()} ...`;
+    w.className = `words${t ? '' : ' wait'}${m.kind === 'evidence' || m.kind === 'ruling' ? ' long' : ''}`;
+    return;
+  }
+  const key = `idle|${last?.id}|${v.stage}|${v.votes.length}|${S.phase}`;
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.style.removeProperty('--who');
+  if (v.stage === 'vote' && last?.kind !== 'ruling') {
+    const cast = v.votes.filter((q) => q.severity);
+    box.innerHTML = `<p class="by">the room votes</p><h2>${cast.length ? tally(cast) : 'sealed ballots. nobody can see the others.'}</h2>`;
+  } else if (last?.verdict) {
+    box.style.setProperty('--who', seat(last.agent).color);
+    box.innerHTML = `<p class="by">${who(seat(last.agent))} has ruled</p><h2>${esc(last.verdict.headline)}</h2>${factsHtml(last.verdict)}${directivesHtml(last.verdict)}`;
+  } else if (last) {
+    const s = seat(last.agent);
+    box.style.setProperty('--who', s.color);
+    box.innerHTML = `<p class="by">${who(s)} ${esc(toWhom(last))}</p><p class="words${last.kind === 'evidence' ? ' long' : ''}">${esc(spoken(last))}</p>`;
+  } else {
+    box.innerHTML = '<p class="words wait">they are finding their seats.</p>';
+  }
 }
 
-function renderStats(s) {
+const who = (s) => `<b>&lt;${esc(s.name.toLowerCase())}&gt;</b>`;
+
+// Reveal words a few characters behind the stream, with a ragged edge of noise.
+let typing = { el: null, text: '', at: 0, timer: 0 };
+function type(el, text) {
+  if (calm.matches) { el.textContent = text; return; }
+  if (typing.el !== el) {
+    clearInterval(typing.timer);
+    // Joining halfway through a speech: show what was already said at once.
+    typing = { el, text, at: text.length > 40 ? text.length : 0, timer: setInterval(tickType, 30) };
+  }
+  typing.text = text;
+}
+function tickType() {
+  const y = typing;
+  if (!y.el?.isConnected) { clearInterval(y.timer); typing.el = null; return; }
+  y.at = Math.min(y.text.length, y.at + Math.max(1, Math.ceil((y.text.length - y.at) / 10)));
+  const live = view().live || (S.point && S.point.lines.length < 6);
+  y.el.textContent = y.text.slice(0, y.at) + (live ? noise(3) : '');
+}
+
+function tally(votes) {
+  const n = (k) => votes.filter((q) => q.stance === k).length;
+  const words = ['none', 'one', 'two', 'three', 'four', 'five', 'six'];
+  const parts = [[n('act'), 'to act now'], [n('prepare'), 'to prepare'], [n('watch'), 'to watch']].filter(([c]) => c).map(([c, t]) => `${words[c]} ${t}`);
+  const s = parts.join(', ');
+  return `${s}.`;
+}
+
+// The desk shows the working of the pinned member, or of whoever spoke last.
+function deskMessage() {
+  const v = view();
+  const all = [...v.messages, ...(v.live ? [v.live] : [])].filter((m) => m.kind !== 'vote');
+  return S.pinned ? all.findLast((m) => m.agent === S.pinned) : all.at(-1);
+}
+
+function renderDesk() {
+  const v = view();
+  const box = $('#desk');
+  const last = v.messages.at(-1);
+  if (S.point && !S.past) {
+    if (box.dataset.key !== S.point.id) box.innerHTML = `<h3>what fell in</h3><ul class="fell">${S.point.rulings.map((q) => `<li>${esc(q.headline)}</li>`).join('')}</ul>`;
+    box.dataset.key = S.point.id;
+    return;
+  }
+  if (!S.pinned && !v.live && v.votes.length) {
+    const key = `votes${v.votes.length}${v.sessionId}`;
+    if (box.dataset.key !== key) box.innerHTML = `<h3>ballots</h3>${votesHtml(v.votes)}`;
+    box.dataset.key = key;
+    return;
+  }
+  const m = deskMessage();
+  const id = S.pinned || m?.agent;
+  if (!id) { box.innerHTML = ''; box.dataset.key = ''; return; }
+  const s = seat(id);
+  const pages = m?.pages || [];
+  const cur = Math.min(S.tab[m?.id] ?? pages.length - 1, pages.length - 1);
+  const p = pages[cur];
+  const pv = p && S.previews.get(p.url);
+  const key = [m?.id, id, pages.length, cur, pv ? 1 : 0, last?.id === m?.id].join('|');
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    const img = pv?.image;
+    box.innerHTML = `<h3>inside ${esc(s.name.toLowerCase())} <span>${S.mode === 'live' ? esc(s.model.split('/').pop()) : ''}</span></h3>
+      ${p ? `<div class="page"><a class="url" href="${esc(web(p.url))}" target="_blank" rel="noopener nofollow">${esc(p.url.replace(/^https?:\/\/(www\.)?/, ''))}</a>
+        <div class="body${img ? ' pic' : ''}">${img ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer">` : ''}<div><strong>${esc(p.title || pv?.title || host(p.url))}</strong><p>${esc(p.snippet || pv?.description || '')}</p></div></div></div>
+        ${pages.length > 1 ? `<div class="tabs">${pages.map((q, i) => `<button type="button" data-tab="${i}" aria-current="${i === cur}">${esc(host(q.url))}</button>`).join('')}</div>` : ''}`
+        : `<p class="none">${m ? 'no windows open. thinking from memory of the room.' : 'has not spoken on this tape.'}</p>`}
+      ${m ? '<div class="thinking"><h3>inner voice</h3><div></div></div>' : ''}`;
+    const image = box.querySelector('img');
+    if (image) image.onerror = () => { image.parentElement.classList.remove('pic'); image.remove(); };
+    if (p) loadPreview(p.url);
+  }
+  const t = box.querySelector('.thinking div');
+  if (t) {
+    t.textContent = m.reasoning || (m === v.live && !m.text ? '\u2026' : 'this mind keeps its thoughts to itself.');
+    if (m === v.live) t.scrollTop = t.scrollHeight;
+  }
+}
+
+function loadPreview(url) {
+  if (S.previews.has(url)) return;
+  S.previews.set(url, null);
+  fetch(`/api/preview?url=${encodeURIComponent(url)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => { if (d) { S.previews.set(url, d); renderDesk(); } })
+    .catch(() => {});
+}
+
+// ---------------- the record ----------------
+
+function entry(m, list) {
+  const s = seat(m.agent);
+  const replyTo = m.to && list.slice(0, list.indexOf(m)).findLast((q) => q.agent === m.to);
+  const how = esc(toWhom(m));
+  const label = m.kind === 'vote' ? '<span class="to">votes</span>' : replyTo ? `<button type="button" class="to" data-jump="${replyTo.id}">${how}</button>` : `<span class="to">${how}</span>`;
+  return `<li class="entry" id="m-${m.id}" style="--c:${s.color}"><div><span class="name">&lt;${esc(s.name.toLowerCase())}&gt;</span>${label}</div><div>
+    ${m.kind === 'vote' ? votesHtml(m.votes) : `<p class="text">${esc(spoken(m))}</p>`}
+    ${m.pages?.length ? `<p class="src">${m.pages.map((p) => `<a href="${esc(web(p.url))}" target="_blank" rel="noopener nofollow" title="${esc(p.title)}">${esc(host(p.url))}</a>`).join('')}</p>` : ''}
+    ${m.reasoning ? `<details><summary>inner voice</summary><p>${esc(m.reasoning)}</p></details>` : ''}</div></li>`;
+}
+
+function renderRecord() {
+  const list = view().messages;
+  $('#entries').innerHTML = list.length ? list.map((m) => entry(m, list)).join('') : '<li class="empty">the tape is blank. the first line appears when the chair stops speaking.</li>';
+}
+function appendEntry(m) {
+  const list = view().messages;
+  if (list.length === 1) return renderRecord();
+  $('#entries').insertAdjacentHTML('beforeend', entry(m, list));
+}
+
+// ---------------- the point ----------------
+
+function renderPoints() {
+  $('#said').innerHTML = S.points.length
+    ? [...S.points].reverse().map((p) => `<li><time datetime="${esc(p.at)}">${esc(new Date(p.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</time><p>${p.lines.map((l) => `<span style="--c:${seat(l.agent).color}" title="${esc(seat(l.agent).name)}">${esc(l.text)}</span>`).join(' ')}</p></li>`).join('')
+    : '<li class="empty">they have not spoken as one yet.</li>';
+}
+
+// ---------------- rulings ----------------
+
+// Questions not yet heard are shown sealed, and open under a pointer, a tap or keyboard focus.
+const cipher = (t) => [...t].map((c, i) => (c === ' ' ? ' ' : '#%&*+=/<>?;:~^$01'[(c.charCodeAt(0) * 7 + i * 5) % 17])).join('');
+for (const ev of ['pointerover', 'focusin', 'click']) $('#queue').addEventListener(ev, (e) => {
+  const b = e.target.closest('[data-sealed]');
+  if (b) { b.classList.add('read'); decode(b, b.dataset.sealed); }
+});
+
+function renderRulings() {
+  const all = [...S.routes.values()];
+  const ruled = all.filter((r) => r.verdict).sort((a, b) => (b.verdict.at || '').localeCompare(a.verdict.at || ''));
+  $('#ruled').innerHTML = ruled.length
+    ? ruled.map((r) => {
+        const d = r.verdict;
+        return `<details class="ruled" data-route="${esc(r.id)}"${S.opened.has(r.id) ? ' open' : ''}><summary>
+          <pre class="seal" aria-hidden="true">${esc(seal(r.figure, order()))}</pre>
+          <div><small>${esc(r.title.toLowerCase())}</small><strong>${esc(d.headline)}</strong></div>
+          <div class="sev">[${'#'.repeat(d.severity)}${'.'.repeat(5 - d.severity)}] severity ${d.severity}</div>
+          <div class="when">${esc(d.timeline)}</div></summary>
+          <div class="more"><div>${directivesHtml(d)}<button type="button" class="open" data-open="${esc(r.id)}">play this tape</button></div>${r.votes?.length ? votesHtml(r.votes) : ''}</div></details>`;
+      }).join('')
+    : '<p class="empty">nothing has been ruled on yet. the first seal is struck when this tape ends.</p>';
+  const queue = all.filter((r) => !r.verdict && r.id !== S.now.routeId).sort((a, b) => a.order - b.order);
+  $('#queueHead').hidden = !queue.length;
+  $('#queue').innerHTML = queue.map((r) => `<li><button type="button" data-sealed="${esc(r.title.toLowerCase())}${r.discoveredBy ? ' (found by the room)' : ''}" aria-label="${esc(r.title)}">${esc(cipher(r.title))}</button></li>`).join('');
+}
+
+function renderBill(s) {
   if (!s) return;
+  S.stats = s;
+  $('#every').textContent = { 1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six' }[s.pointEvery] || s.pointEvery;
   const n = (x) => Number(x || 0).toLocaleString();
-  $('#mTurns').textContent = n(s.turns);
-  $('#mSearches').textContent = n(s.searches);
-  $('#mJudged').textContent = `${n(s.routesJudged)}/${n(s.routesTotal)}`;
-  $('#mCost').textContent = `$${Number(s.computeUsd || 0).toFixed(2)}`;
-  $('#specCycle').textContent = s.cycle;
+  const rows = [['times they have spoken', n(s.turns)], ['trips outside', n(s.searches)], ['questions closed', `${n(s.routesJudged)} of ${n(s.routesTotal)}`]];
+  if (S.mode === 'live') rows.push(['compute burned', `$${Number(s.computeUsd || 0).toFixed(2)}`]);
+  $('#bill').innerHTML = rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
 }
 
 function renderConfig(c) {
-  const mode = $('#mode');
-  mode.hidden = false;
-  mode.className = `mode ${c.mode}`;
-  mode.textContent = c.mode === 'live' ? 'Live' : 'Demo feed';
+  S.mode = c.mode;
   if (c.token?.ca) {
     const b = $('#ca');
     b.hidden = false;
-    b.textContent = `${c.token.symbol ? '$' + c.token.symbol + ' ' : ''}${c.token.ca.slice(0, 4)}…${c.token.ca.slice(-4)}`;
+    b.title = 'Copy contract address';
+    b.textContent = `${c.token.symbol ? `$${c.token.symbol} ` : ''}${c.token.ca.slice(0, 4)}\u2026${c.token.ca.slice(-4)}`;
     b.onclick = () => navigator.clipboard.writeText(c.token.ca).then(() => toast('Contract address copied'), () => toast(c.token.ca));
   }
-  if (c.token?.buyUrl) Object.assign($('#buy'), { hidden: false, href: c.token.buyUrl });
-  if (c.links?.x) Object.assign($('#x'), { hidden: false, href: c.links.x });
-  if (c.links?.github) Object.assign($('#gh'), { hidden: false, href: c.links.github });
-  if (c.mode !== 'live') {
-    const n = document.createElement('li');
-    n.className = 'notice';
-    n.textContent = 'Demo feed: these turns are scripted. When the council is connected, every line, page and piece of working here comes live from the models.';
-    $('#feed').prepend(n);
-  }
+  for (const [id, href] of [['#buy', c.token?.buyUrl], ['#x', c.links?.x], ['#gh', c.links?.github]]) if (href) Object.assign($(id), { hidden: false, href });
 }
 
+let toastTimer;
 function toast(t) {
-  const el = document.createElement('div');
-  el.className = 'toast';
+  const el = $('#toast');
   el.textContent = t;
-  document.body.appendChild(el);
-  setTimeout(() => el.remove(), 1800);
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
 }
 
-// ---------------- wavefront drawing ----------------
-// Six circles share one tangent point: the singularity. Each circle is a seat.
-
-const waves = (() => {
-  const svg = $('#waves');
-  const NS = 'http://www.w3.org/2000/svg';
-  const P = { x: 1, y: 320 };
-  const radii = [62, 118, 182, 256, 340, 436];
-  const extra = [540, 660];
-  let rings = {};
-  let labels = {};
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const mk = (tag, attrs, parent = svg) => {
-    const e = document.createElementNS(NS, tag);
-    for (const k in attrs) e.setAttribute(k, attrs[k]);
-    parent.appendChild(e);
-    return e;
-  };
-  const cross = (x, y) => {
-    mk('line', { x1: x - 7, y1: y, x2: x + 7, y2: y, class: 'cross' });
-    mk('line', { x1: x, y1: y - 7, x2: x, y2: y + 7, class: 'cross' });
-  };
-
-  function build(seats) {
-    svg.innerHTML = '';
-    mk('line', { x1: 0, y1: P.y, x2: 900, y2: P.y, class: 'axis' });
-    mk('line', { x1: P.x, y1: 0, x2: P.x, y2: 640, class: 'axis' });
-    for (const r of extra) mk('circle', { cx: P.x + r, cy: P.y, r, class: 'ring', style: 'stroke:rgba(233,233,240,.14)' });
-    rings = {};
-    labels = {};
-    seats.forEach((s, i) => {
-      const r = radii[i] || 60 + i * 80;
-      rings[s.id] = mk('circle', { cx: P.x + r, cy: P.y, r, class: 'ring' });
-      cross(P.x + r, P.y);
-      const a = -Math.PI / 2 + 0.55 - i * 0.05;
-      const lx = P.x + r + Math.cos(a) * r;
-      const ly = P.y + Math.sin(a) * r;
-      labels[s.id] = mk('text', { x: lx + 8, y: ly - 6 });
-      labels[s.id].textContent = s.name;
-    });
-    const big = radii[5];
-    const a = -0.42;
-    mk('line', { x1: P.x + big, y1: P.y, x2: P.x + big + Math.cos(a) * (big + 40), y2: P.y + Math.sin(a) * (big + 40), class: 'axis' });
-    const tl = mk('text', { x: P.x + big + Math.cos(a) * 250, y: P.y + Math.sin(a) * 250 - 10 });
-    tl.textContent = 'n qubits';
-    mk('circle', { cx: P.x, cy: P.y, r: 3.5, style: 'fill:#ecebf2;stroke:none' });
-    const t0 = mk('text', { x: P.x + 12, y: P.y - 14 });
-    t0.textContent = 'Q-day';
-    const t1 = mk('text', { x: P.x + 140, y: P.y - 8 });
-    t1.textContent = 'vt';
-    pulses = mk('g', {});
-  }
-  let pulses;
-
-  function focus(id) {
-    for (const k in rings) {
-      rings[k].classList.toggle('on', k === id);
-      labels[k].classList.toggle('on', k === id);
-    }
-    if (id) pulse(id);
-  }
-
-  function pulse(id) {
-    if (reduce || !pulses) return;
-    const color = S.seatById[id]?.color || '#ecebf2';
-    const c = mk('circle', { cx: P.x, cy: P.y, r: 1, class: 'pulse', stroke: color }, pulses);
-    const t0 = performance.now();
-    const dur = 2600;
-    (function step(t) {
-      const k = Math.min(1, (t - t0) / dur);
-      const r = 4 + k * 520;
-      c.setAttribute('r', r);
-      c.setAttribute('cx', P.x + r);
-      c.setAttribute('stroke-opacity', (1 - k) * 0.9);
-      if (k < 1) requestAnimationFrame(step);
-      else c.remove();
-    })(t0);
-  }
-
-  return { build, focus, pulse };
-})();
-
-// Pulse the active ring while a model is streaming.
-let lastPulse = 0;
-function tick() {
-  if (S.speaking && performance.now() - lastPulse > 1400) {
-    lastPulse = performance.now();
-    waves.pulse(S.speaking);
-  }
+function renderChamber() {
+  renderHead();
+  renderSeats();
+  scene.redraw();
+  renderSpeech();
+  renderDesk();
+}
+function renderAll() {
+  renderChamber();
+  renderRecord();
+  renderPoints();
+  renderRulings();
 }
 
 // ---------------- live wiring ----------------
 
-async function loadLive() {
-  const st = await fetch('/api/state').then((r) => r.json());
-  return st;
-}
-
-async function boot() {
-  const st = await loadLive();
-  for (const r of st.routes) S.routes.set(r.id, r);
-  S.routeId = st.routeId;
+function adopt(st) {
+  S.routes = new Map(st.routes.map((r) => [r.id, r]));
   S.phase = st.phase;
-  buildSeats(st.seats);
+  S.seats = st.seats;
+  S.point = st.point;
+  S.points = st.points || [];
+  S.nextAt = st.nextAt;
+  S.stats = st.stats;
   renderConfig(st.config);
-  const lastBy = {};
-  for (const m of st.messages) {
-    append(msgEl(m), m.routeId);
-    lastBy[m.agent] = m;
-  }
-  for (const m of Object.values(lastBy)) fillSeatFromMessage(m);
-  if (st.live) startLive(st.live, true);
-  renderRoutes();
-  renderSpec();
-  renderStats(st.stats);
-  connect();
-  setInterval(tick, 300);
+  S.now = {
+    routeId: st.routeId, sessionId: st.sessionId, stage: st.stage, votes: st.votes || [], live: st.live,
+    messages: st.sessionId ? st.messages.filter((m) => m.sessionId === st.sessionId) : [],
+  };
+  renderAll();
+  renderBill(st.stats);
 }
 
-function startLive(l, restoring) {
-  S.live[l.id] = { agent: l.agent, text: l.text || '', reasoning: l.reasoning || '' };
-  resetSeatTurn(l.agent);
-  const el = seatEl(l.agent);
-  if (el) {
-    for (const p of l.pages || []) addPage(l.agent, p);
-    $('.work-text span', el).textContent = l.reasoning || '';
-    $('.said-text', el).textContent = visible(l.agent, l.text || '');
-  }
-  setSeatState(l.agent, l.text ? 'Speaking' : l.browsing || l.pages?.length ? 'Reading and thinking' : 'Thinking');
-  setSpeaking(l.agent, l.text ? 'speaking' : 'thinking');
-  if (!S.viewing) {
-    const m = msgEl({ id: l.id, agent: l.agent, text: l.text || '', ts: new Date().toISOString() });
-    m.classList.add('streaming');
-    append(m, l.routeId);
-  }
-}
+const getState = () => fetch('/api/state').then((r) => r.json());
 
 function connect() {
   const es = new EventSource('/api/stream');
-  const on = (t, fn) => es.addEventListener(t, (e) => fn(JSON.parse(e.data)));
+  const on = (type, fn) => es.addEventListener(type, (e) => fn(JSON.parse(e.data)));
+  const now = () => S.now;
+  const showing = () => !S.past;
+  const live = (d) => (now().live?.id === d.id ? now().live : null);
+  let dropped = false;
 
-  on('seats', (seats) => buildSeats(seats));
-  on('phase', (d) => {
-    S.phase = d.phase;
-    if (d.routeId) S.routeId = d.routeId;
-    if (d.phase !== 'live') setSpeaking(null);
-    renderSpec();
+  // After a dropped connection, take a fresh snapshot instead of guessing what was missed.
+  es.onopen = () => { if (dropped) { dropped = false; getState().then(adopt).catch(() => {}); } };
+  es.onerror = () => { dropped = true; S.phase = 'error'; renderHead(); };
+
+  on('seats', (seats) => { S.seats = seats; renderChamber(); });
+  on('session', (d) => {
+    S.now = { routeId: d.routeId, sessionId: d.sessionId, stage: null, messages: [], votes: [], live: null };
+    S.point = null;
+    if (showing()) { S.pinned = null; renderAll(); }
   });
-  on('route', (r) => {
-    S.routes.set(r.id, r);
-    if (r.status === 'live') S.routeId = r.id;
-    renderRoutes();
-    renderSpec();
+  on('point', (p) => { S.point = { ...p, lines: [] }; S.pinned = null; if (showing()) renderChamber(); });
+  on('one', (l) => { if (S.point?.id === l.id) { S.point.lines.push({ agent: l.agent, text: l.text }); if (showing()) renderSpeech(); } });
+  on('point_end', (p) => { if (p.lines.length) S.points.push(p); renderPoints(); });
+  on('phase', (d) => { S.phase = d.phase; S.nextAt = d.nextAt || null; if (d.phase !== 'singularity' && S.point) { S.point = null; if (showing()) renderChamber(); } if (showing()) { renderHead(); renderSpeech(); } });
+  on('stage', (d) => { now().stage = d.stage; if (showing()) renderChamber(); });
+  on('route', (r) => { S.routes.set(r.id, r); renderRulings(); if (showing()) renderHead(); });
+  on('msg_start', (d) => {
+    now().live = { ...d, text: '', reasoning: '', pages: [] };
+    if (showing()) renderChamber();
   });
-  on('msg_start', (d) => startLive({ ...d, text: '', reasoning: '' }));
-  on('reasoning', (d) => {
-    const b = S.live[d.id];
-    if (!b) return;
-    b.reasoning += d.text;
-    const el = seatEl(b.agent);
-    if (el) $('.work-text span', el).textContent = b.reasoning.slice(-1200);
+  on('address', (d) => {
+    const m = live(d);
+    if (!m) return;
+    m.to = d.to;
+    m.move = d.move;
+    if (showing()) { renderSeats(); scene.redraw(); renderSpeech(); }
   });
+  on('reasoning', (d) => { const m = live(d); if (m) { m.reasoning += d.text; if (showing()) renderDesk(); } });
   on('page', (d) => {
-    const b = S.live[d.id];
-    if (!b) return;
-    addPage(b.agent, d);
-    setSeatState(b.agent, `Reading ${host(d.url)}`);
+    const m = live(d);
+    if (!m) return;
+    m.pages.push({ url: d.url, title: d.title, snippet: d.snippet });
+    m.reading = d.url;
+    if (showing()) { renderSpeech(); renderDesk(); }
   });
-  on('delta', (d) => {
-    const b = S.live[d.id];
-    if (!b) return;
-    if (!b.text) {
-      setSeatState(b.agent, 'Speaking');
-      setSpeaking(b.agent, 'speaking');
-    }
-    b.text += d.text;
-    const v = visible(b.agent, b.text);
-    const el = seatEl(b.agent);
-    if (el) $('.said-text', el).textContent = v;
-    const t = document.querySelector(`#m-${CSS.escape(d.id)} .say`);
-    if (t) {
-      t.textContent = v;
-      if (S.following) $('#feed').scrollTop = $('#feed').scrollHeight;
-    }
-  });
+  on('delta', (d) => { const m = live(d); if (m) { m.text += d.text; if (showing()) renderSpeech(); } });
+  on('msg_abort', (d) => { if (live(d)) now().live = null; if (showing()) renderChamber(); });
+  on('yield', (d) => toast(`${seat(d.agent).name} did not respond and yields the floor`));
   on('msg_end', (m) => {
-    delete S.live[m.id];
-    setSpeaking(null);
-    fillSeatFromMessage(m);
-    const old = document.getElementById(`m-${m.id}`);
-    if (old) old.replaceWith(msgEl(m));
-    else if (!S.viewing) append(msgEl(m), m.routeId);
+    if (m.sessionId !== now().sessionId) return;
+    now().live = null;
+    now().messages.push(m);
+    if (showing()) { renderChamber(); appendEntry(m); }
   });
-  on('stats', renderStats);
-  on('cycle', (d) => toast(`Cycle ${d.cycle}: every route is re-examined`));
-  es.onerror = () => {
-    S.phase = 'error';
-    renderSpec();
-  };
+  on('vote', (q) => {
+    if (q.sessionId !== now().sessionId) return;
+    now().votes = [...now().votes, q].sort((a, b) => seatIndex(a.agent) - seatIndex(b.agent));
+    if (now().votes.length === S.seats.length - 1) {
+      now().messages.push({ id: `vote-${q.sessionId}`, kind: 'vote', agent: 'COUNCIL', votes: now().votes });
+      if (showing()) appendEntry(now().messages.at(-1));
+    }
+    if (showing()) renderChamber();
+  });
+  on('stats', (s) => { renderBill(s); if (showing()) renderHead(); });
+  on('cycle', () => toast('every question is closed. they start again.'));
 }
 
-// Archive: select a route row to read its debate; back to live from the button.
 async function openRoute(id) {
-  if (id === S.routeId && S.phase === 'live') return backToLive();
-  const data = await fetch(`/api/route/${id}`).then((r) => r.json());
-  S.viewing = id;
-  S.following = false;
-  const feed = $('#feed');
-  feed.innerHTML = '';
-  S.lastRouteInFeed = null;
-  if (!data.messages.length) feed.innerHTML = `<li class="notice">The council has not reached ${esc(data.route.title)} yet.</li>`;
-  else data.messages.forEach((m) => append(msgEl(m), m.routeId));
-  feed.scrollTop = 0;
-  $('#follow').setAttribute('aria-pressed', 'false');
-  $('#follow').textContent = 'Back to live';
-  renderRoutes();
-  $('.transcript').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const d = await fetch(`/api/route/${encodeURIComponent(id)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!d?.messages.length) return toast('That debate could not be loaded. Try again in a moment.');
+  S.past = { routeId: id, sessionId: d.messages[0].sessionId, stage: 'ruling', messages: d.messages, votes: d.messages.find((m) => m.kind === 'vote')?.votes || [], live: null };
+  S.pinned = null;
+  renderAll();
+  scrollTo({ top: 0 });
 }
 
-async function backToLive() {
-  S.viewing = null;
-  S.following = true;
-  $('#follow').setAttribute('aria-pressed', 'true');
-  $('#follow').textContent = 'Following live';
-  $('#feed').innerHTML = '';
-  S.lastRouteInFeed = null;
-  const st = await loadLive();
-  for (const m of st.messages) append(msgEl(m), m.routeId);
-  if (st.live) {
-    const m = msgEl({ ...st.live, text: st.live.text, ts: new Date().toISOString() });
-    m.classList.add('streaming');
-    append(m, st.live.routeId);
-  }
-  renderRoutes();
-}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.seat) {
+    S.pinned = S.pinned === b.dataset.seat ? null : b.dataset.seat;
+    renderSeats();
+    renderDesk();
+    $(`[data-seat="${b.dataset.seat}"]`)?.focus({ preventScroll: true });
+  } else if (b.dataset.tab) {
+    S.tab[deskMessage().id] = Number(b.dataset.tab);
+    renderDesk();
+    $(`[data-tab="${b.dataset.tab}"]`)?.focus({ preventScroll: true });
+  } else if (b.dataset.jump) {
+    const el = document.getElementById(`m-${b.dataset.jump}`);
+    el?.scrollIntoView({ block: 'center' });
+    el?.classList.remove('lit');
+    requestAnimationFrame(() => el?.classList.add('lit'));
+  } else if (b.dataset.open) openRoute(b.dataset.open);
+  else if (b.id === 'back') { S.past = null; S.pinned = null; renderAll(); }
+});
+$('#ruled').addEventListener('toggle', (e) => {
+  const id = e.target.dataset.route;
+  if (id) S.opened[e.target.open ? 'add' : 'delete'](id);
+}, true);
+new ResizeObserver(renderSeats).observe($('#seats'));
 
-$('#routeRows').addEventListener('click', (e) => {
-  const tr = e.target.closest('tr[data-route]');
-  if (tr) openRoute(tr.dataset.route);
-});
-$('#routeRows').addEventListener('keydown', (e) => {
-  const tr = e.target.closest('tr[data-route]');
-  if (tr && (e.key === 'Enter' || e.key === ' ')) {
-    e.preventDefault();
-    openRoute(tr.dataset.route);
-  }
-});
-$('#follow').addEventListener('click', () => {
-  if (S.viewing) return backToLive();
-  S.following = !S.following;
-  $('#follow').setAttribute('aria-pressed', String(S.following));
-  $('#follow').textContent = S.following ? 'Following live' : 'Paused';
-});
-$('#feed').addEventListener('wheel', (e) => {
-  if (e.deltaY < 0 && S.following && !S.viewing) {
-    S.following = false;
-    $('#follow').setAttribute('aria-pressed', 'false');
-    $('#follow').textContent = 'Paused';
-  }
-});
-
-boot().catch((e) => {
-  console.error(e);
-  $('#specPhase').textContent = 'Could not reach the council';
-});
+getState()
+  .then((st) => { adopt(st); connect(); })
+  .catch((e) => { console.error(e); $('#status').textContent = 'nobody answered. reload to knock again.'; });

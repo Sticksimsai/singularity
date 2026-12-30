@@ -1,8 +1,11 @@
-// Resolve each seat to a concrete OpenRouter model id.
-// Order of precedence: SEAT_<ID>_MODEL env var, newest matching flagship on OpenRouter, built-in fallback.
+// Decide which models may hold each seat, best first.
+// SEAT_<ID>_MODEL wins; then the seat's preferred models that OpenRouter still lists;
+// then the newest general model from the same lab that is not priced out of reach.
 import { AGENTS } from './agents.js';
 
 const OR_BASE = process.env.OPENROUTER_BASE || 'https://openrouter.ai/api/v1';
+const MAX_IN = Number(process.env.MAX_PROMPT_USD || 12); // per million tokens
+const MAX_OUT = Number(process.env.MAX_COMPLETION_USD || 60);
 
 export async function resolveSeats() {
   let list = [];
@@ -10,31 +13,22 @@ export async function resolveSeats() {
     const res = await fetch(`${OR_BASE}/models`, { signal: AbortSignal.timeout(15000) });
     if (res.ok) list = (await res.json()).data || [];
   } catch (e) {
-    console.warn('[models] could not list OpenRouter models, using fallbacks:', e.message);
+    console.warn('[models] could not list OpenRouter models, using the preferred ones unchecked:', e.message);
   }
+  const listed = new Set(list.map((m) => m.id));
 
-  const resolved = {};
+  const seats = {};
   for (const a of Object.values(AGENTS)) {
-    const override = process.env[`SEAT_${a.id}_MODEL`];
-    if (override) {
-      resolved[a.id] = override;
-      continue;
-    }
-    const m = a.match;
-    const candidates = list
-      .filter((x) => x.id.startsWith(m.prefix) && !x.id.includes(':') && m.include.test(x.id) && !m.exclude.test(x.id));
-    // Prefer models that expose reasoning, then newest.
-    candidates.sort((p, q) => {
-      const pr = (p.supported_parameters || []).includes('reasoning') ? 1 : 0;
-      const qr = (q.supported_parameters || []).includes('reasoning') ? 1 : 0;
-      if (pr !== qr) return qr - pr;
-      const pp = /preview/i.test(p.id) ? 1 : 0;
-      const qp = /preview/i.test(q.id) ? 1 : 0;
-      if (pp !== qp) return pp - qp;
-      return (q.created || 0) - (p.created || 0);
-    });
-    resolved[a.id] = candidates[0]?.id || a.fallback;
+    const preferred = list.length ? a.models.filter((id) => listed.has(id)) : a.models;
+    const others = list
+      .filter((m) => m.id.startsWith(a.match.prefix) && !m.id.includes(':') && a.match.include.test(m.id) && !a.match.exclude.test(m.id))
+      .filter((m) => Number(m.pricing?.prompt) * 1e6 <= MAX_IN && Number(m.pricing?.completion) * 1e6 <= MAX_OUT)
+      .sort((p, q) => (q.created || 0) - (p.created || 0))
+      .map((m) => m.id);
+    const pinned = process.env[`SEAT_${a.id}_MODEL`];
+    const all = [...new Set([...(pinned ? [pinned] : []), ...preferred, ...others.slice(0, 2)])];
+    seats[a.id] = all.length ? all : a.models;
   }
-  console.log('[models] seats:', resolved);
-  return resolved;
+  console.log('[models] seats:', Object.fromEntries(Object.entries(seats).map(([k, v]) => [k, v[0]])));
+  return seats;
 }

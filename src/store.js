@@ -14,6 +14,8 @@ function fresh() {
     cycle: 1,
     routes: SEED_ROUTES.map((r, i) => ({ ...r, order: i, status: 'queued', sessions: 0, verdict: null })),
     messages: [],
+    sincePoint: [], // ids of routes ruled on since the six last spoke as one
+    points: [], // what they said when they did
     stats: {
       turns: 0,
       searches: 0,
@@ -43,6 +45,8 @@ export function load() {
       for (const r of SEED_ROUTES) {
         if (!ids.has(r.id)) state.routes.push({ ...r, order: state.routes.length, status: 'queued', sessions: 0, verdict: null });
       }
+      state.sincePoint ||= [];
+      state.points ||= [];
       // A route left "live" by a crash or redeploy goes back to the queue.
       for (const r of state.routes) if (r.status === 'live') r.status = r.verdict ? 'judged' : 'queued';
       return state;

@@ -1,12 +1,13 @@
 {
   "name": "singularity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Singularity — a live council of AIs stress-testing blockchain against quantum and AI threats.",
   "main": "server.js",
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "dev": "MOCK=1 node server.js"
+    "dev": "MOCK=1 node server.js",
+    "check": "node src/check.js"
   },
   "engines": {
     "node": ">=20"

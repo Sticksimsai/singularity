@@ -3,6 +3,9 @@
 const OR_BASE = process.env.OPENROUTER_BASE || 'https://openrouter.ai/api/v1';
 const API_KEY = process.env.OPENROUTER_API_KEY;
 const WEB_ENGINE = process.env.WEB_ENGINE || 'exa';
+// Thinking counts against max_tokens on most providers, so every call gets room for it.
+const THINKING_ROOM = 3000;
+const TURN_TIMEOUT_MS = Number(process.env.TURN_TIMEOUT_MS || 180000);
 const SITE_URL = process.env.SITE_URL || 'https://github.com/Sticksimsai/singularity';
 
 export const hasKey = () => Boolean(API_KEY);
@@ -11,17 +14,22 @@ export const hasKey = () => Boolean(API_KEY);
  * handlers: onText(delta), onReasoning(delta), onPage({url,title,snippet})
  * Returns { text, reasoning, pages, usage: {input, output, cost} }
  */
-export async function streamTurn({ model, system, messages, maxTokens, reasoning, web, handlers = {}, signal }) {
-  const reasoningBudget = reasoning?.max_tokens || (reasoning ? 1200 : 0);
+export async function streamTurn({ model, system, messages, maxTokens, effort = 'low', web, handlers = {}, signal }) {
   const body = {
     model,
     stream: true,
-    max_tokens: maxTokens + reasoningBudget,
+    max_tokens: maxTokens + THINKING_ROOM,
     messages: [{ role: 'system', content: system }, ...messages],
     usage: { include: true },
   };
-  if (reasoning) body.reasoning = reasoning;
-  if (web > 0) body.plugins = [{ id: 'web', engine: WEB_ENGINE, max_results: web }];
+  // "effort" is the one reasoning setting OpenRouter maps for every lab.
+  if (effort) body.reasoning = { effort };
+  if (web > 0) {
+    body.tools = [{
+      type: 'openrouter:web_search',
+      parameters: { engine: WEB_ENGINE, max_results: web, max_uses: 2, max_total_results: web * 2, max_characters: 1500 },
+    }];
+  }
 
   const res = await fetch(`${OR_BASE}/chat/completions`, {
     method: 'POST',
@@ -32,7 +40,8 @@ export async function streamTurn({ model, system, messages, maxTokens, reasoning
       'X-Title': 'Singularity',
     },
     body: JSON.stringify(body),
-    signal,
+    // A provider that stops sending must not hold the floor forever.
+    signal: signal || AbortSignal.timeout(TURN_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -112,5 +121,9 @@ export async function streamTurn({ model, system, messages, maxTokens, reasoning
   // Some models write markdown citation links instead of annotations: catch those too.
   for (const m of text.matchAll(/\]\((https?:\/\/[^\s)]+)\)/g)) addPage({ url: m[1], title: m[1] });
 
+  // Citations are shown as pages, so links are taken out of the spoken text.
+  text = unlink(text);
   return { text: text.trim(), reasoning: reasoningText.trim(), pages: [...pages.values()], usage };
 }
+
+export const unlink = (t) => t.replace(/\s*\(?\[[^\]]*\]\(https?:\/\/[^\s)]+\)\)?/g, (m) => (/^\s*\(/.test(m) ? '' : m.replace(/\[([^\]]*)\]\([^)]*\)/, '$1')));
