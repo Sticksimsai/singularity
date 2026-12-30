@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SEED_ROUTES } from './agenda.js';
 
-const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
+// Demo and live sessions are kept apart, so scripted lines never end up in the real record.
+const DEMO = process.env.MOCK === '1' || !process.env.OPENROUTER_API_KEY;
+const DATA_DIR = path.join(process.env.DATA_DIR || path.resolve('data'), DEMO ? 'demo' : 'live');
 const FILE = path.join(DATA_DIR, 'state.json');
 const MAX_MESSAGES = 4000;
 
