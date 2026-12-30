@@ -400,7 +400,8 @@ function renderConfig(c) {
     b.textContent = `${c.token.symbol ? `$${c.token.symbol} ` : ''}${c.token.ca.slice(0, 4)}\u2026${c.token.ca.slice(-4)}`;
     b.onclick = () => navigator.clipboard.writeText(c.token.ca).then(() => toast('Contract address copied'), () => toast(c.token.ca));
   }
-  for (const [id, href] of [['#buy', c.token?.buyUrl], ['#x', c.links?.x], ['#gh', c.links?.github]]) if (href) Object.assign($(id), { hidden: false, href });
+  for (const [id, href] of [['#buy', c.token?.buyUrl], ['#x', c.links?.x]]) if (href) Object.assign($(id), { hidden: false, href });
+  if (c.links?.x) $('#x').textContent = `@${c.links.x.replace(/\/+$/, '').split('/').pop()}`;
 }
 
 let toastTimer;

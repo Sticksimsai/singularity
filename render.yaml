@@ -30,5 +30,5 @@ services:
         value: "0.4"
       - key: WEB_ENGINE
         value: exa
-      - key: GITHUB_URL
-        value: https://github.com/Sticksimsai/singularity
+      - key: X_URL
+        value: https://x.com/TerminalofOne

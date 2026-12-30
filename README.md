@@ -76,7 +76,7 @@ Open http://localhost:3000. No dependencies; Node 20+.
 | `TURN_TIMEOUT_MS` | 180000 | Longest a single model call may take |
 | `TURN_GAP_MS` / `RULING_HOLD_MS` | 6000 / 20000 | Pacing |
 | `DATA_DIR` | `./data` | Where the council's history is kept (use a persistent disk) |
-| `TOKEN_SYMBOL`, `TOKEN_CA`, `TOKEN_BUY_URL`, `X_URL`, `GITHUB_URL` | — | Header links |
+| `TOKEN_SYMBOL`, `TOKEN_CA`, `TOKEN_BUY_URL`, `X_URL` | — | Header links |
 
 ## Deploy on Render
 

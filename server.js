@@ -19,7 +19,6 @@ const config = () => ({
   },
   links: {
     x: process.env.X_URL || '',
-    github: process.env.GITHUB_URL || '',
   },
 });
 
