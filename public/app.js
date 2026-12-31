@@ -1,5 +1,6 @@
 import { drawChart } from './chart.js';
-import { wakeDog } from './dog.js?v=6';
+import { drawTitle } from './title.js?v=7';
+import { wakeDog } from './dog.js?v=7';
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
@@ -8,6 +9,7 @@ const short = (n) => (n >= 1e6 ? `$${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `$${(n
 const clock = (ts) => new Date(ts).toLocaleTimeString('en-GB');
 const nameOf = (id) => S.stats?.minds.find((m) => m.id === id)?.name || String(id).toLowerCase();
 
+drawTitle($('#title'));
 wakeDog($('#dog'), () => ({ talking: S.mood === 'talking', thinking: S.mood === 'thinking', asleep: S.mood === 'asleep' }));
 
 function face() {

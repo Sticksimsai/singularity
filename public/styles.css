@@ -26,13 +26,15 @@ header { display: flex; flex-wrap: wrap; align-items: end; gap: 0 18px; padding:
 
 .view { padding: 18px var(--pad) 60px; }
 h1 { font-size: clamp(25px, 3.5vw, 38px); font-weight: 400; line-height: 1.2; margin: 0; }
+h1.title { line-height: 0; margin: -4px 0 0 -2px; }
+#title { display: block; }
 .hot { color: var(--hot); }
-.sub { margin: 10px 0 0; font-size: 17px; color: var(--mid); }
+.sub { margin: 6px 0 0; font-size: 17px; color: var(--mid); }
 .sub b { color: var(--ink); font-weight: 400; }
 .lead { margin: 10px 0 0; max-width: 86ch; color: var(--mid); }
 
 /* The inu is as big as fits on the first screen, with the top of the chart still in sight. */
-.stage { --inu: clamp(300px, calc((100svh - 330px) * 1.087), 52vw); display: grid; grid-template-columns: var(--inu) minmax(0, 1fr); align-items: center; gap: clamp(12px, 3vw, 44px); margin: 6px 0 14px; }
+.stage { --inu: clamp(300px, calc((100svh - 352px) * 1.087), 52vw); display: grid; grid-template-columns: var(--inu) minmax(0, 1fr); align-items: center; gap: clamp(12px, 3vw, 44px); margin: 6px 0 14px; }
 #dog { width: 100%; display: block; aspect-ratio: 1800 / 1656; -webkit-mask: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); mask: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); }
 .mouth { align-self: center; }
 .state { margin: 0 0 14px; color: var(--mid); min-height: 1.5em; }
