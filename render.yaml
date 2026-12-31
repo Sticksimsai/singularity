@@ -11,7 +11,7 @@ services:
       name: council-memory
       mountPath: /var/data
       sizeGB: 1
-    # Set OPENROUTER_API_KEY (and optional TOKEN_SYMBOL, TOKEN_CA, TOKEN_BUY_URL, X_URL)
+    # Set OPENROUTER_API_KEY (and optional TOKEN_SYMBOL, TOKEN_CA, TOKEN_BUY_URL)
     # in the Render dashboard. Without the key the site runs a labelled demo feed.
     envVars:
       - key: DATA_DIR
@@ -30,5 +30,3 @@ services:
         value: "0.4"
       - key: WEB_ENGINE
         value: exa
-      - key: X_URL
-        value: https://x.com/TerminalofOne

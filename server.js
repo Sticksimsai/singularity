@@ -17,9 +17,6 @@ const config = () => ({
     ca: process.env.TOKEN_CA || '',
     buyUrl: process.env.TOKEN_BUY_URL || '',
   },
-  links: {
-    x: process.env.X_URL || '',
-  },
 });
 
 const TYPES = {
