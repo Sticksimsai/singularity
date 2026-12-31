@@ -14,7 +14,6 @@ const MAX_GAP_MS = Number(env('MAX_GAP_MS', 60000));
 const ALONE_GAP_MS = Number(env('ALONE_GAP_MS', 600000)); // with nobody there it thinks slowly
 const RETRY_MS = Number(env('RETRY_MS', 20000));
 const WORD_MS = Number(env('WORD_MS', 170));
-const EARNED_USD = Number(env('EARNED_USD', 0)) || 0; // what the project has really earned towards the bill
 const STEPS = 4; // thoughts on one subject
 const DAY = 86400000;
 
@@ -24,28 +23,22 @@ class Inu extends EventEmitter {
   constructor() {
     super();
     this.setMaxListeners(0);
-    this.mood = 'waking'; // waking | thinking | talking | awake | asleep | hungry | lost
+    this.mood = 'waking'; // waking | thinking | talking | awake | asleep | lost
     this.now = null; // the thought being said
     this.models = {};
     this.viewers = 0;
-    this.cost = 0.003; // running average of one thought, used for pacing
+    this.cost = 0.001; // running average of one thought, used for pacing
     this.turn = 0;
   }
 
   get state() { return store.get(); }
-
-  bill() {
-    const s = this.state.stats;
-    const spent = s.cost || 0;
-    return { spent, today: s.costToday || 0, cap: DAILY_USD_CAP, earned: EARNED_USD, percent: spent ? Math.min(100, Math.floor((EARNED_USD / spent) * 100)) : 0 };
-  }
 
   minds() {
     return ORDER.map((id) => ({ id, name: MINDS[id].name, model: (this.models[id]?.[0] || MINDS[id].models[0]).split('/').pop(), thoughts: this.state.stats.byMind?.[id] || 0 }));
   }
 
   stats() {
-    return { ...this.bill(), thoughts: this.state.stats.thoughts || 0, minds: this.minds() };
+    return { thoughts: this.state.stats.thoughts || 0, minds: this.minds() };
   }
 
   snapshot() {
@@ -109,7 +102,7 @@ class Inu extends EventEmitter {
         console.error('[inu]', e.message);
         if (this.now) this.tell('abort', { id: this.now.id });
         this.now = null;
-        this.feel(e.status === 402 ? 'hungry' : 'lost');
+        this.feel(e.status === 402 ? 'asleep' : 'lost');
         await sleep(60000);
       }
     }
@@ -121,7 +114,7 @@ class Inu extends EventEmitter {
     const n = st.themes; // counts thoughts across restarts, so subjects carry on
     if (MOCK) {
       const [theme, text] = TAPE[n % TAPE.length];
-      return this.say({ id, mind: ORDER[n % 6], theme, text, cost: 0, pages: [] });
+      return this.say({ id, mind: ORDER[n % 6], theme, text, pages: [] });
     }
 
     const [theme, about] = THEMES[Math.floor(n / STEPS) % THEMES.length];
@@ -141,7 +134,7 @@ class Inu extends EventEmitter {
         model,
         system: VOICE,
         messages: [{ role: 'user', content: prompt({
-          theme, about, step, steps: STEPS, mind: MINDS[mind].name, bill: this.bill(),
+          theme, about, step, steps: STEPS, mind: MINDS[mind].name,
           recent: st.thoughts.slice(-16).map((t) => t.text),
         }) }],
         maxTokens: 140,
@@ -152,9 +145,8 @@ class Inu extends EventEmitter {
       const text = tidy(r.text);
       if (!text || text.length > 420) throw new Error(`unusable thought (${text.length} characters)`);
       if (!(await this.screen(text))) throw new Error('thought withheld by the screen');
-      const cost = (st.stats.cost || 0) - before;
-      this.cost = this.cost * 0.85 + cost * 0.15;
-      return await this.say({ id, mind, theme, text, cost, pages: r.pages.slice(0, 3).map(({ url, title }) => ({ url, title })) });
+      this.cost = this.cost * 0.85 + ((st.stats.cost || 0) - before) * 0.15;
+      return await this.say({ id, mind, theme, text, pages: r.pages.slice(0, 3).map(({ url, title }) => ({ url, title })) });
     } catch (e) {
       this.tell('abort', { id });
       this.now = null;
@@ -180,7 +172,7 @@ class Inu extends EventEmitter {
     return /^\W*OK\b/i.test(r.text);
   }
 
-  async say({ id, mind, theme, text, cost, pages }) {
+  async say({ id, mind, theme, text, pages }) {
     this.now = { id, mind, theme, text: '' };
     this.tell('start', this.now);
     this.feel('talking');
@@ -189,7 +181,7 @@ class Inu extends EventEmitter {
       this.tell('delta', { id, text: w });
       await sleep(WORD_MS + (/[.,:;?]\s*$/.test(w) ? 260 : 0));
     }
-    const thought = { id, mind, theme, text, cost, pages, ts: new Date().toISOString() };
+    const thought = { id, mind, theme, text, pages, ts: new Date().toISOString() };
     const s = this.state.stats;
     this.state.thoughts.push(thought);
     this.state.themes += 1;

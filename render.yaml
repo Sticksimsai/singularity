@@ -11,9 +11,8 @@ services:
       name: council-memory
       mountPath: /var/data
       sizeGB: 1
-    # Set OPENROUTER_API_KEY (and optional TOKEN_SYMBOL, TOKEN_CA, TOKEN_BUY_URL)
-    # in the Render dashboard. EARNED_USD is what the project has really
-    # earned towards its bill. Without the key the site plays a labelled, scripted tape.
+    # Set OPENROUTER_API_KEY in the Render dashboard, and TOKEN_CA and TOKEN_BUY_URL when the
+    # coin is live. The chart starts by itself. Without the key the site plays a scripted tape.
     envVars:
       - key: DATA_DIR
         value: /var/data
@@ -23,3 +22,5 @@ services:
         value: "60"
       - key: WEB_ENGINE
         value: exa
+      - key: TOKEN_SYMBOL
+        value: POS

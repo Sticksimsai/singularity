@@ -21,12 +21,12 @@ header { display: flex; flex-wrap: wrap; align-items: end; gap: 0 18px; padding:
 .tabs a:hover { color: var(--ink); }
 .tabs a[aria-current] { color: var(--ink); border-color: var(--line); background: #000; }
 .coin { margin-left: auto; padding-bottom: 10px; display: flex; gap: 16px; font-size: 13px; }
+.coin button:disabled { color: var(--mid); cursor: default; text-decoration: none !important; }
 .coin button, .coin a { text-decoration: underline; text-underline-offset: 4px; }
 
 .view { padding: 18px var(--pad) 60px; }
 h1 { font-size: clamp(25px, 3.5vw, 38px); font-weight: 400; line-height: 1.2; margin: 0; }
 .hot { color: var(--hot); }
-#spent { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 7px; }
 .sub { margin: 10px 0 0; font-size: 17px; color: var(--mid); }
 .sub b { color: var(--ink); font-weight: 400; }
 .lead { margin: 10px 0 0; max-width: 86ch; color: var(--mid); }
@@ -43,7 +43,18 @@ h1 { font-size: clamp(25px, 3.5vw, 38px); font-weight: 400; line-height: 1.2; ma
 
 .row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 20px; }
 .dim { color: var(--low); }
-.chart { width: 100%; height: 92px; display: block; margin: 8px 0 30px; }
+.market { margin-bottom: 34px; }
+.market .row { align-items: center; justify-content: flex-start; gap: 6px 22px; }
+.market.quiet .chart { height: 90px !important; }
+.market.quiet .legend { display: none; }
+.quote b { font-weight: 400; }
+.quote span { margin-left: 1ch; }
+.spans button { padding: 1px 8px; color: var(--mid); }
+.spans button[aria-pressed="true"] { background: var(--ink); color: #000; }
+.legend { margin-left: auto; color: var(--mid); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ink); margin: 0 4px 1px 10px; }
+.dot.blue { background: var(--hot); }
+.chart { width: 100%; height: 320px; display: block; margin-top: 10px; }
 
 .minds { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
 .minds button { padding: 6px 12px; color: var(--mid); border: 1px solid var(--line); margin: 0 -1px -1px 0; font-size: 13px; }
@@ -81,6 +92,9 @@ summary span { color: var(--mid); display: block; }
   .name { width: 100%; padding-bottom: 6px; }
   .tabs a { font-size: 14px; padding: 7px 10px 9px; }
   .stage { grid-template-columns: 1fr; gap: 4px; }
+  .legend { margin-left: 0; font-size: 12px; }
+  .legend .dot:first-child { margin-left: 0; }
+  .chart { height: 260px; }
   #dog { width: calc(100% + 2 * var(--pad)); margin: 0 calc(-1 * var(--pad)); }
   .words { min-height: 8.6em; }
   thead { display: none; }

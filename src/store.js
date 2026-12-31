@@ -20,6 +20,7 @@ function fresh() {
   return {
     createdAt: new Date().toISOString(),
     thoughts: [], // what the inu has said
+    voice: 2,
     themes: 0, // how many subjects it has been through
     // The record of the six, from before they were one. Nothing adds to it any more.
     routes: [],
@@ -51,6 +52,8 @@ export function load() {
       state = JSON.parse(fs.readFileSync(FILE, 'utf8'));
       for (const k of ['thoughts', 'routes', 'messages', 'points']) state[k] ||= [];
       state.themes ||= 0;
+      // The first few thoughts were about its running costs. It has other things on its mind now.
+      if (state.voice !== 2) Object.assign(state, { voice: 2, thoughts: [], themes: 0, stats: { ...state.stats, thoughts: 0, byMind: {} } });
       return state;
     }
   } catch (e) {

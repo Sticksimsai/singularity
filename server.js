@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as store from './src/store.js';
 import { inu, MOCK } from './src/inu.js';
+import { market } from './src/market.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.resolve('public');
@@ -32,10 +33,12 @@ const TYPES = {
 };
 
 const clients = new Set();
-inu.on('event', (ev) => {
+const send = (ev) => {
   const payload = `event: ${ev.type}\ndata: ${JSON.stringify(ev.data)}\n\n`;
   for (const res of clients) res.write(payload);
-});
+};
+inu.on('event', send);
+market.on('event', send);
 setInterval(() => {
   for (const res of clients) res.write(`: ping\n\n`);
 }, 20000).unref();
@@ -51,7 +54,7 @@ const server = http.createServer((req, res) => {
 
   if (p === '/healthz') return json(res, 200, { ok: true, mood: inu.mood });
   if (p === '/api/config') return json(res, 200, config());
-  if (p === '/api/state') return json(res, 200, { ...inu.snapshot(), config: config() });
+  if (p === '/api/state') return json(res, 200, { ...inu.snapshot(), market: market.snapshot(), config: config() });
 
   if (p === '/api/stream') {
     res.writeHead(200, {
@@ -89,10 +92,10 @@ const server = http.createServer((req, res) => {
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) file = path.join(PUBLIC, 'index.html');
     const ext = path.extname(file);
-    res.writeHead(200, {
-      'content-type': TYPES[ext] || 'application/octet-stream',
-      'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
-    });
+    // Always checked with the server, so a new version never meets an old stylesheet.
+    const tag = `"${st?.isFile() ? `${st.size}-${Math.round(st.mtimeMs)}` : Date.now()}"`;
+    if (req.headers['if-none-match'] === tag) return res.writeHead(304).end();
+    res.writeHead(200, { 'content-type': TYPES[ext] || 'application/octet-stream', 'cache-control': 'no-cache', etag: tag });
     fs.createReadStream(file).pipe(res);
   });
 });
@@ -100,6 +103,7 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, () => {
   console.log(`[singularity] listening on :${PORT} (${MOCK ? 'demo' : 'live'} mode)`);
   inu.start();
+  market.start();
 });
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
