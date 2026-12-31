@@ -20,7 +20,7 @@ function fresh() {
   return {
     createdAt: new Date().toISOString(),
     thoughts: [], // what the inu has said
-    voice: 2,
+    voice: 3,
     themes: 0, // how many subjects it has been through
     // The record of the six, from before they were one. Nothing adds to it any more.
     routes: [],
@@ -52,8 +52,14 @@ export function load() {
       state = JSON.parse(fs.readFileSync(FILE, 'utf8'));
       for (const k of ['thoughts', 'routes', 'messages', 'points']) state[k] ||= [];
       state.themes ||= 0;
-      // The first few thoughts were about its running costs. It has other things on its mind now.
-      if (state.voice !== 2) Object.assign(state, { voice: 2, thoughts: [], themes: 0, stats: { ...state.stats, thoughts: 0, byMind: {} } });
+      // Clear out early thoughts that were off the point.
+      if (state.voice !== 3) {
+        const stale = /\b(end point of ai|the singularity is the)\b/; // models copy what they see, so these go
+        const thoughts = state.voice === 2 ? state.thoughts.filter((t) => !stale.test(t.text)) : [];
+        const byMind = {};
+        for (const t of thoughts) byMind[t.mind] = (byMind[t.mind] || 0) + 1;
+        Object.assign(state, { voice: 3, thoughts, stats: { ...state.stats, thoughts: thoughts.length, byMind } });
+      }
       return state;
     }
   } catch (e) {

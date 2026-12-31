@@ -97,7 +97,7 @@ class Inu extends EventEmitter {
         }
         const said = await this.think();
         if (said) this.feel('awake');
-        await (said ? this.rest() : sleep(RETRY_MS));
+        await (said ? this.rest() : sleep(5000));
       } catch (e) {
         console.error('[inu]', e.message);
         if (this.now) this.tell('abort', { id: this.now.id });
@@ -143,6 +143,7 @@ class Inu extends EventEmitter {
       });
       this.charge(r.usage, reads);
       const text = tidy(r.text);
+      if (STALE.test(text)) throw new Error('a definition, not a thought');
       if (!text || text.length > 420) throw new Error(`unusable thought (${text.length} characters)`);
       if (!(await this.screen(text))) throw new Error('thought withheld by the screen');
       this.cost = this.cost * 0.85 + ((st.stats.cost || 0) - before) * 0.15;
@@ -203,6 +204,8 @@ class Inu extends EventEmitter {
   }
 }
 
+// Openings the models fall back on when they have nothing to say.
+const STALE = /\b(end point of ai|the singularity is the|self-sufficiency is)\b/;
 const tidy = (t) => t.replace(/\s+/g, ' ').replace(/^["“'\-\s]+|["”'\s]+$/g, '').replace(/\*/g, '').trim().toLowerCase();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
