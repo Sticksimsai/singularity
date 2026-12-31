@@ -1,9 +1,9 @@
 import { drawChart } from './chart.js';
-import { wakeDog } from './dog.js?v=3';
+import { wakeDog } from './dog.js?v=4';
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
-const S = { mode: 'live', mood: 'waking', now: null, thoughts: [], stats: null, only: null, shown: 40, ticks: [], span: 5, symbol: 'POS' };
+const S = { mode: 'live', mood: 'waking', now: null, thoughts: [], stats: null, only: null, shown: 40, ticks: [], span: 5, symbol: 'SINU' };
 const short = (n) => (n >= 1e6 ? `$${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `$${(n / 1e3).toFixed(1)}K` : `$${Math.round(n)}`);
 const clock = (ts) => new Date(ts).toLocaleTimeString('en-GB');
 const nameOf = (id) => S.stats?.minds.find((m) => m.id === id)?.name || String(id).toLowerCase();

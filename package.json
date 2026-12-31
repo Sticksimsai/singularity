@@ -1,7 +1,7 @@
 {
   "name": "singularity",
   "version": "0.3.0",
-  "description": "Singularity: Self-Sufficiency Inu, one dog thinking aloud with six AI models.",
+  "description": "Singular Inu, one dog thinking aloud with six AI models.",
   "main": "server.js",
   "type": "module",
   "scripts": {
