@@ -11,8 +11,8 @@ services:
       name: council-memory
       mountPath: /var/data
       sizeGB: 1
-    # Set OPENROUTER_API_KEY in the Render dashboard, and TOKEN_CA and TOKEN_BUY_URL when the
-    # coin is live. The chart starts by itself. Without the key the site plays a scripted tape.
+    # Set OPENROUTER_API_KEY in the Render dashboard. TOKEN_CA starts the live chart.
+    # Without the key the site plays a scripted tape.
     envVars:
       - key: DATA_DIR
         value: /var/data
@@ -24,3 +24,7 @@ services:
         value: exa
       - key: TOKEN_SYMBOL
         value: SINU
+      - key: TOKEN_CA
+        value: A4DzyyedQka1PPrbPqvPsJekohikj6XSYnXZJEn3pump
+      - key: TOKEN_BUY_URL
+        value: https://pump.fun/coin/A4DzyyedQka1PPrbPqvPsJekohikj6XSYnXZJEn3pump
