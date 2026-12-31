@@ -31,15 +31,16 @@ h1 { font-size: clamp(25px, 3.5vw, 38px); font-weight: 400; line-height: 1.2; ma
 .sub b { color: var(--ink); font-weight: 400; }
 .lead { margin: 10px 0 0; max-width: 86ch; color: var(--mid); }
 
-.stage { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); align-items: center; gap: clamp(12px, 3vw, 44px); margin: 10px 0 26px; }
+/* The inu is as big as fits on the first screen, with the top of the chart still in sight. */
+.stage { --inu: clamp(300px, calc((100svh - 330px) * 1.087), 52vw); display: grid; grid-template-columns: var(--inu) minmax(0, 1fr); align-items: center; gap: clamp(12px, 3vw, 44px); margin: 6px 0 14px; }
 #dog { width: 100%; display: block; aspect-ratio: 1800 / 1656; -webkit-mask: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); mask: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); }
 .mouth { align-self: center; }
 .state { margin: 0 0 14px; color: var(--mid); min-height: 1.5em; }
 .state i { font-style: normal; color: var(--hot); }
-.words { margin: 0; font-size: clamp(20px, 2.15vw, 29px); line-height: 1.42; min-height: 7.1em; text-wrap: pretty; }
+.words { margin: 0; max-width: 46ch; font-size: clamp(19px, 1.9vw, 27px); line-height: 1.42; min-height: 5.7em; text-wrap: pretty; }
 .words.on::after { content: ""; display: inline-block; width: .55em; height: 1em; margin-left: .15em; background: var(--hot); vertical-align: -.12em; animation: beat 1s steps(2) infinite; }
 @keyframes beat { 50% { opacity: 0; } }
-.before { margin: 18px 0 0; color: var(--low); }
+.before { margin: 14px 0 0; max-width: 70ch; color: var(--low); }
 
 .row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 20px; }
 .dim { color: var(--low); }

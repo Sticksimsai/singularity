@@ -138,7 +138,7 @@ class Inu extends EventEmitter {
           recent: st.thoughts.slice(-16).map((t) => t.text),
         }) }],
         maxTokens: 140,
-        room: 1200,
+        room: 4000, // some of the six think at length before they speak
         web: reads ? MINDS[mind].web : 0,
       });
       this.charge(r.usage, reads);

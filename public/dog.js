@@ -123,7 +123,7 @@ export function wakeDog(canvas, mood) {
     const dpr = Math.min(devicePixelRatio || 1, 2);
     const w = Math.round(canvas.clientWidth * dpr);
     // On a narrow screen the edges of the sky are cropped so that the face stays big.
-    const crop = canvas.clientWidth < 520 ? 0.78 : 1;
+    const crop = innerWidth <= 760 ? 0.78 : 1;
     const k = w / (COLS * CW * crop);
     const h = Math.round(ROWS * CH * k);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; canvas.style.aspectRatio = `${w} / ${h}`; }

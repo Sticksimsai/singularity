@@ -1,5 +1,5 @@
 import { drawChart } from './chart.js';
-import { wakeDog } from './dog.js?v=4';
+import { wakeDog } from './dog.js?v=5';
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
