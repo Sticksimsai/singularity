@@ -6,7 +6,7 @@ const WEB_ENGINE = process.env.WEB_ENGINE || 'exa';
 // Thinking counts against max_tokens on most providers, so every call gets room for it.
 const THINKING_ROOM = 3000;
 const TURN_TIMEOUT_MS = Number(process.env.TURN_TIMEOUT_MS || 180000);
-const SITE_URL = process.env.SITE_URL || 'https://singularity-46bp.onrender.com';
+const SITE_URL = process.env.SITE_URL || 'https://pointofsingularity.xyz';
 
 export const hasKey = () => Boolean(API_KEY);
 

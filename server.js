@@ -2,8 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as store from './src/store.js';
-import { council, MOCK } from './src/council.js';
-import { preview } from './src/preview.js';
+import { inu, MOCK } from './src/inu.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.resolve('public');
@@ -11,7 +10,6 @@ const PUBLIC = path.resolve('public');
 store.load();
 
 const config = () => ({
-  mode: MOCK ? 'demo' : 'live',
   token: {
     symbol: process.env.TOKEN_SYMBOL || '',
     ca: process.env.TOKEN_CA || '',
@@ -34,7 +32,7 @@ const TYPES = {
 };
 
 const clients = new Set();
-council.on('event', (ev) => {
+inu.on('event', (ev) => {
   const payload = `event: ${ev.type}\ndata: ${JSON.stringify(ev.data)}\n\n`;
   for (const res of clients) res.write(payload);
 });
@@ -51,9 +49,9 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
 
-  if (p === '/healthz') return json(res, 200, { ok: true, phase: council.phase });
+  if (p === '/healthz') return json(res, 200, { ok: true, mood: inu.mood });
   if (p === '/api/config') return json(res, 200, config());
-  if (p === '/api/state') return json(res, 200, { ...council.snapshot(), config: config() });
+  if (p === '/api/state') return json(res, 200, { ...inu.snapshot(), config: config() });
 
   if (p === '/api/stream') {
     res.writeHead(200, {
@@ -64,46 +62,25 @@ const server = http.createServer((req, res) => {
     });
     res.write(`retry: 3000\n\n`);
     clients.add(res);
-    council.setViewers(clients.size);
+    inu.setViewers(clients.size);
     req.on('close', () => {
       clients.delete(res);
-      council.setViewers(clients.size);
+      inu.setViewers(clients.size);
     });
     return;
   }
 
-  if (p === '/api/preview') {
-    const target = url.searchParams.get('url');
-    preview(target)
-      .then((d) => {
-        res.writeHead(d ? 200 : 400, { 'content-type': 'application/json', 'cache-control': 'public, max-age=86400' });
-        res.end(JSON.stringify(d || { error: 'bad url' }));
-      })
-      .catch(() => json(res, 500, { error: 'preview failed' }));
-    return;
-  }
-
-  const routeMatch = p.match(/^\/api\/route\/([\w-]+)$/);
-  if (routeMatch) {
+  // The record of the six, from before they were one.
+  if (p === '/api/six') {
     const st = store.get();
-    const route = st.routes.find((r) => r.id === routeMatch[1]);
-    if (!route) return json(res, 404, { error: 'not found' });
-    // The latest finished session on this route.
-    const all = st.messages.filter((m) => m.routeId === route.id && m.sessionId !== council.live?.sessionId);
-    const last = all.findLast((m) => m.kind === 'ruling')?.sessionId ?? all.at(-1)?.sessionId;
-    const messages = all.filter((m) => m.sessionId === last).slice(-60);
-    return json(res, 200, { route, messages });
-  }
-
-  if (p === '/api/points') return json(res, 200, [...store.get().points].reverse());
-
-  if (p === '/api/verdicts') {
-    const st = store.get();
-    const verdicts = st.routes
-      .filter((r) => r.verdict)
-      .sort((a, b) => (b.verdict.at || '').localeCompare(a.verdict.at || ''))
-      .map((r) => ({ id: r.id, title: r.title, family: r.family, ...r.verdict }));
-    return json(res, 200, verdicts);
+    const talk = Map.groupBy(st.messages.filter((m) => m.routeId && m.text), (m) => m.routeId);
+    const rulings = st.routes.filter((r) => r.verdict).sort((a, b) => (a.verdict.at || '').localeCompare(b.verdict.at || '')).map((r) => {
+      const all = talk.get(r.id) || [];
+      const last = all.findLast((m) => m.kind === 'ruling')?.sessionId;
+      return { title: r.title, headline: r.verdict.headline, severity: r.verdict.severity, at: r.verdict.at,
+        said: all.filter((m) => m.sessionId === last).map(({ agent, to, move, text }) => ({ mind: agent, to, move, text })) };
+    });
+    return json(res, 200, { points: st.points, rulings });
   }
 
   // static
@@ -122,7 +99,7 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, () => {
   console.log(`[singularity] listening on :${PORT} (${MOCK ? 'demo' : 'live'} mode)`);
-  council.start();
+  inu.start();
 });
 
 for (const sig of ['SIGTERM', 'SIGINT']) {

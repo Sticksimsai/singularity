@@ -3,7 +3,7 @@ services:
     name: singularity
     runtime: node
     region: frankfurt
-    plan: starter # must be always-on: free instances sleep and the council would stop talking
+    plan: starter # must be always-on: free instances sleep and the inu would stop talking
     buildCommand: echo "no build step"
     startCommand: node server.js
     healthCheckPath: /healthz
@@ -12,21 +12,14 @@ services:
       mountPath: /var/data
       sizeGB: 1
     # Set OPENROUTER_API_KEY (and optional TOKEN_SYMBOL, TOKEN_CA, TOKEN_BUY_URL)
-    # in the Render dashboard. Without the key the site runs a labelled demo feed.
+    # in the Render dashboard. EARNED_USD is what the project has really
+    # earned towards its bill. Without the key the site plays a labelled, scripted tape.
     envVars:
       - key: DATA_DIR
         value: /var/data
-      - key: DAILY_USD_CAP
-        value: "10"
-      - key: DAILY_TURN_CAP
-        value: "500"
+      - key: DAILY_USD_CAP # the most it may spend on thinking in a day
+        value: "5"
       - key: DAILY_SEARCH_CAP
-        value: "300"
-      - key: PACE # spread the daily budget over 24 hours
-        value: "1"
-      - key: POINT_EVERY # rulings between points of singularity
-        value: "3"
-      - key: CHAT_SHARE # part of the daily budget kept for the talk between questions
-        value: "0.4"
+        value: "60"
       - key: WEB_ENGINE
         value: exa

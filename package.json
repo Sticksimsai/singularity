@@ -1,7 +1,7 @@
 {
   "name": "singularity",
-  "version": "0.2.0",
-  "description": "Singularity — a live council of AIs stress-testing blockchain against quantum and AI threats.",
+  "version": "0.3.0",
+  "description": "Singularity: Self-Sufficiency Inu, one dog thinking aloud with six AI models.",
   "main": "server.js",
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "check": "node src/check.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=21"
   },
   "license": "MIT"
 }
